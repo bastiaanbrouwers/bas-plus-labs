@@ -8,7 +8,7 @@ Guests
 - Log in with a magic link by email. No passwords.
 - Fill in a profile once: name, phone, allergies, diet, beer preferences, Untappd username.
 - See upcoming tastings with price, brewery info and the bottle list with Untappd links.
-- Register interest, tick the dates that work, and offer a bottle (named or not sure yet).
+- Register interest, tick the dates that work, and offer a bottle (named or not sure yet). Without dates yet, they register interest and get dates later.
 - Withdraw while the date is still open. Once confirmed, they can't cancel online.
 - After confirmation: address, Tikkie link and an .ics calendar file, on the site and in the email.
 - Delete their profile and all registrations any time.
@@ -18,10 +18,16 @@ Bas (admin, the address in ADMIN_EMAIL)
 - See who can make which date, with totals. Pick a date, choose who's in, confirm.
 - Confirming sends every guest on the list an email with date, address, Tikkie link and the .ics file.
 - Approve or decline bottles. The guest gets a short email either way.
+- Add a guest by name and email. On a confirmed tasting they go straight on the list and get the confirmation email. On an open one they get an invite. They fill in phone, allergies and diet at first login.
 - Add or remove guests after confirming. Added guests get the confirmation email.
+- Give a discount to guests whose bottle you approve, with its own Tikkie link.
 - Email everyone on the list, or everyone registered.
 - Subscribe to a private calendar feed in Google Calendar with every confirmed tasting and its guest list.
 - New registrations land in Bas's inbox.
+
+## first tastings
+
+`src/seed.ts` loads Páihálâš, Hopfengrund_, Bofkont and the premium cellar tasting into an empty database, once. After that, admin is the place to edit them.
 
 ## stack
 

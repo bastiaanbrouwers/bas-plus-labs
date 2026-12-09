@@ -31,6 +31,9 @@ export interface Tasting {
   brewery_url: string | null;
   brewery_untappd: string | null;
   tikkie_url: string | null;
+  tikkie_url_discount: string | null;
+  bottle_discount_cents: number | null;
+  date_hint: string | null;
   confirmed_date_id: number | null;
 }
 
@@ -85,7 +88,8 @@ const SCHEMA = [
     description TEXT, price_cents INTEGER, capacity INTEGER, location TEXT,
     duration_min INTEGER NOT NULL DEFAULT 180,
     brewery_name TEXT, brewery_location TEXT, brewery_info TEXT, brewery_url TEXT, brewery_untappd TEXT,
-    tikkie_url TEXT, confirmed_date_id INTEGER,
+    tikkie_url TEXT, tikkie_url_discount TEXT, bottle_discount_cents INTEGER, date_hint TEXT,
+    confirmed_date_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS tasting_dates (
     id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, starts_at TEXT NOT NULL)`,

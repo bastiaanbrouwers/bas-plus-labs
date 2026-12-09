@@ -82,8 +82,30 @@ export function bottleList(bottles: Bottle[]) {
   if (!bottles.length) return html`<p class="muted">The bottle list follows.</p>`;
   return html`<ul class="bottles">${bottles.map(
     (b) => html`<li><div><div class="b-name">${b.name}</div><div class="b-meta">${[b.brewery, b.style, b.abv ? `${b.abv.replace(/%$/, '')}%` : ''].filter(Boolean).join(' · ')}</div></div>
-    ${safeUrl(b.untappd_url) ? html`<a href="${safeUrl(b.untappd_url)}" target="_blank" rel="noopener">untappd ↗</a>` : ''}</li>`,
+    ${untappdLink(b)}</li>`,
   )}</ul>`;
+}
+
+/** Exact Untappd link when set, otherwise an Untappd search for the beer. */
+function untappdLink(b: Bottle) {
+  const exact = safeUrl(b.untappd_url);
+  if (exact) return html`<a href="${exact}" target="_blank" rel="noopener">untappd ↗</a>`;
+  if (/to be announced|more from|six more/i.test(b.name)) return '';
+  const q = encodeURIComponent([b.brewery, b.name].filter(Boolean).join(' ').replace(/,.*$/, ''));
+  return html`<a href="https://untappd.com/search?q=${q}" target="_blank" rel="noopener">find on untappd ↗</a>`;
+}
+
+export function priceLine(t: Tasting) {
+  if (t.price_cents === null || t.price_cents === undefined) return '';
+  const d = t.bottle_discount_cents && t.price_cents ? Math.min(t.bottle_discount_cents, t.price_cents) : 0;
+  return d ? `${euros(t.price_cents)} per person, ${euros(t.price_cents - d)} if you bring an approved rare bottle` : `${euros(t.price_cents)} per person`;
+}
+
+/** What this guest pays: the discount applies once their bottle is approved. */
+export function priceFor(t: Tasting, r: Registration | null) {
+  const p = t.price_cents ?? 0;
+  const d = r?.bring_bottle && r.bottle_status === 'approved' && t.bottle_discount_cents ? Math.min(t.bottle_discount_cents, p) : 0;
+  return { cents: p - d, discounted: d > 0, tikkie: d > 0 && t.tikkie_url_discount ? t.tikkie_url_discount : t.tikkie_url };
 }
 
 export function breweryBlock(t: Tasting) {
@@ -101,7 +123,7 @@ export function breweryBlock(t: Tasting) {
 export function whenLine(t: Tasting, dates: TastingDate[]) {
   const conf = t.confirmed_date_id ? dates.find((d) => d.id === t.confirmed_date_id) : null;
   if (conf) return fmtDateTime(conf.starts_at);
-  if (!dates.length) return 'dates to follow';
+  if (!dates.length) return t.date_hint || 'dates to follow';
   return `${dates.length} possible ${dates.length === 1 ? 'date' : 'dates'}`;
 }
 

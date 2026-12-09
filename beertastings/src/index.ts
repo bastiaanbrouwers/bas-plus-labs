@@ -1,4 +1,5 @@
 import { ensureSchema } from './db';
+import { ensureSeed } from './seed';
 import { BASE } from './util';
 import { type Env, type Ctx, loadUser, isAdminEmail, sameOrigin, redirect, notFound, forbidden } from './app';
 import * as guest from './guest';
@@ -36,6 +37,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/admin\/r\/(\d+)\/bottle$/, admin.bottle],
   ['POST', /^\/admin\/r\/(\d+)\/attend$/, admin.attend],
   ['POST', /^\/admin\/feed\/reset$/, admin.feedReset],
+  ['POST', /^\/admin\/t\/(\d+)\/guest$/, admin.addGuest],
 ];
 
 async function handle(req: Request, env: Env, exec: ExecutionContext): Promise<Response> {
@@ -45,13 +47,14 @@ async function handle(req: Request, env: Env, exec: ExecutionContext): Promise<R
   if (path.length > 1 && path.endsWith('/')) return Response.redirect(url.origin + BASE + path.slice(0, -1) + url.search, 301);
 
   await ensureSchema(env.DB);
+  await ensureSeed(env.DB);
   if (req.method === 'POST' && !sameOrigin(req, url)) return new Response('Forbidden', { status: 403 });
 
   const user = await loadUser(req, env);
   const c: Ctx = { req, env, exec, url, params: [], user, isAdmin: isAdminEmail(env, user?.email), path };
 
-  // A profile needs a name and phone number before anything else.
-  if (user && !user.name && !['/profile', '/logout', '/profile/delete'].includes(path)) return redirect('/profile');
+  // A profile needs a name, phone number and consent before anything else.
+  if (user && (!user.name || !user.phone || !user.consent_at) && !['/profile', '/logout', '/profile/delete'].includes(path)) return redirect('/profile');
 
   for (const [method, re, h] of routes) {
     const m = path.match(re);

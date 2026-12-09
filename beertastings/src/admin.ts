@@ -1,9 +1,9 @@
 import type { Ctx } from './app';
 import { page, redirect, notFound } from './app';
 import { html, raw, paragraphs, safeUrl, esc } from './html';
-import { getTasting, getDates, getBottles, deleteTasting, feedToken, setSetting, getSetting, type Tasting, type TastingDate, type Registration, type User } from './db';
-import { BASE, randomToken, str, strs, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros, nowLocal } from './util';
-import { statusTag, bottleTag } from './views';
+import { getTasting, getDates, getBottles, deleteTasting, feedToken, setSetting, getSetting, getUserByEmail, type Tasting, type TastingDate, type Registration, type User } from './db';
+import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros, nowLocal } from './util';
+import { statusTag, bottleTag, priceFor } from './views';
 import { sendMail, emailShell, button, type Mail } from './email';
 import { buildIcs } from './ics';
 import { icsAttachment } from './guest';
@@ -113,6 +113,9 @@ export async function editForm(c: Ctx, error?: string) {
         <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${v('location')}"><small>Only shown to confirmed guests.</small></label>
         <label class="field"><span>length in minutes</span><input type="number" name="duration_min" min="30" max="720" step="15" value="${t?.duration_min ?? 180}"></label>
         <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="https://tikkie.me/pay/…"><small>Goes in the confirmation email. You can also add it when you confirm.</small></label>
+        <label class="field"><span>discount for an approved bottle (€)</span><input type="text" name="bottle_discount" inputmode="decimal" value="${t?.bottle_discount_cents != null ? (t.bottle_discount_cents / 100).toString().replace('.', ',') : ''}" placeholder="25"><small>Leave empty for no discount.</small></label>
+        <label class="field"><span>tikkie link with discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${v('tikkie_url_discount')}" placeholder="https://tikkie.me/pay/…"><small>Sent to guests whose bottle you approved.</small></label>
+        <label class="field"><span>when, roughly</span><input type="text" name="date_hint" maxlength="80" value="${v('date_hint')}" placeholder="March to April 2027"><small>Shown until you add real dates.</small></label>
       </div>
 
       <p class="label">.the brewery</p>
@@ -194,6 +197,9 @@ export async function save(c: Ctx) {
     brewery_url: httpsOrEmpty(str(f, 'brewery_url', 300)) || null,
     brewery_untappd: httpsOrEmpty(str(f, 'brewery_untappd', 300)) || null,
     tikkie_url: httpsOrEmpty(str(f, 'tikkie_url', 300)) || null,
+    tikkie_url_discount: httpsOrEmpty(str(f, 'tikkie_url_discount', 300)) || null,
+    bottle_discount_cents: parseEuros(str(f, 'bottle_discount')),
+    date_hint: str(f, 'date_hint', 80) || null,
   };
   const cols = Object.keys(vals);
 
@@ -273,7 +279,7 @@ export async function tasting(c: Ctx) {
       <h1 class="h2">${t.title}</h1>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:8px">${statusTag(t, false)}</div>
     </div>
-    <p class="muted" style="margin-top:8px">${conf ? fmtDateTime(conf.starts_at) : `${regs.length} registered · ${dates.length} possible dates`}${t.price_cents != null ? ` · ${euros(t.price_cents)} pp` : ''}${t.capacity ? ` · max ${t.capacity}` : ''}</p>
+    <p class="muted" style="margin-top:8px">${conf ? `${fmtDateTime(conf.starts_at)} · ${attending.length} on the list` : `${regs.length} registered · ${dates.length ? `${dates.length} possible dates` : t.date_hint || 'no dates yet'}`}${t.price_cents != null ? ` · ${euros(t.price_cents)} pp` : ''}${t.bottle_discount_cents ? ` · ${euros(t.bottle_discount_cents)} off with a bottle` : ''}${t.capacity ? ` · max ${t.capacity}` : ''}</p>
     <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
       <a class="btn small" href="${BASE}/admin/t/${t.id}/edit">edit</a>
       <a class="btn small quiet" href="${BASE}/t/${t.slug}">view as guest ↗</a>
@@ -319,6 +325,16 @@ export async function tasting(c: Ctx) {
         <td class="${r.allergies ? '' : 'muted'}">${r.allergies || '·'}</td><td class="${r.dietary ? '' : 'muted'}">${r.dietary || '·'}</td>
         <td class="small">${r.beer_prefs || html`<span class="muted">·</span>`}</td><td class="small">${r.note || html`<span class="muted">·</span>`}</td></tr>`,
       )}</tbody></table></div>` : ''}
+
+    ${t.status === 'open' || t.status === 'confirmed' ? html`<p class="label">.add a guest</p>
+    <form class="form" method="post" action="${BASE}/admin/t/${t.id}/guest">
+      <div class="split">
+        <label class="field"><span>name</span><input type="text" name="name" required maxlength="100"></label>
+        <label class="field"><span>email</span><input type="email" name="email" required maxlength="200"></label>
+      </div>
+      <small class="muted small">${isConf ? 'They go straight on the list and get the confirmation email.' : 'They get an email with a link to tick the dates that work.'} They fill in phone, allergies and diet the first time they log in.</small>
+      <div><button class="btn small primary" type="submit">add ${isConf ? 'and confirm' : 'and invite'}</button></div>
+    </form>` : ''}
 
     ${regs.length ? html`<p class="label">.email guests</p>
     <form class="form" method="post" action="${BASE}/admin/t/${t.id}/email">
@@ -373,6 +389,7 @@ export async function confirmForm(c: Ctx) {
       )}
       </fieldset>
       <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="https://tikkie.me/pay/…"></label>
+      ${t.bottle_discount_cents ? html`<label class="field"><span>tikkie link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="https://tikkie.me/pay/…"><small>For guests whose bottle you approved.</small></label>` : ''}
       <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}"></label>
       <label class="field"><span>extra note in the email</span><textarea name="extra" maxlength="2000" placeholder="Optional"></textarea></label>
       <p class="muted small">Everyone ticked gets a confirmation email with the date, address, Tikkie link and a calendar file. After this they can no longer cancel online.</p>
@@ -384,7 +401,8 @@ export async function confirmForm(c: Ctx) {
 function confirmationMail(t: Tasting, d: TastingDate, r: RegRow, origin: string, extra?: string): Mail {
   const first = (r.name || '').split(' ')[0];
   const url = `${origin}${BASE}/t/${t.slug}`;
-  const tikkie = safeUrl(t.tikkie_url);
+  const pay = priceFor(t, r);
+  const tikkie = safeUrl(pay.tikkie);
   const bottle = r.bring_bottle
     ? `<p>Your bottle: <b>${esc(r.bottle_text || 'to be decided')}</b>. ${r.bottle_status === 'approved' ? 'Approved, bring it.' : r.bottle_status === 'denied' ? "This time I'll skip it. Thanks for offering." : "I'll confirm it soon."}</p>`
     : '';
@@ -398,15 +416,15 @@ function confirmationMail(t: Tasting, d: TastingDate, r: RegRow, origin: string,
        <table style="margin:20px 0;border-collapse:collapse;font-size:15px">
         <tr><td style="color:#888;padding:4px 16px 4px 0">when</td><td><b>${esc(fmtDateTime(d.starts_at))}</b></td></tr>
         ${t.location ? `<tr><td style="color:#888;padding:4px 16px 4px 0">where</td><td>${esc(t.location)}</td></tr>` : ''}
-        ${t.price_cents ? `<tr><td style="color:#888;padding:4px 16px 4px 0">price</td><td>${esc(euros(t.price_cents))}</td></tr>` : ''}
+        ${pay.cents ? `<tr><td style="color:#888;padding:4px 16px 4px 0">price</td><td>${esc(euros(pay.cents))}${pay.discounted ? ' (with your bottle discount)' : ''}</td></tr>` : ''}
        </table>
-       ${tikkie ? `<p>Please pay before the tasting.</p>${button(tikkie, `Pay ${euros(t.price_cents)} with Tikkie`)}` : ''}
+       ${tikkie && pay.cents ? `<p>Please pay before the tasting.</p>${button(tikkie, `Pay ${euros(pay.cents)} with Tikkie`)}` : ''}
        ${bottle}
        ${extraHtml}
        <p>The calendar file is attached. You can also download it from <a href="${esc(url)}">the tasting page</a>.</p>
        <p style="font-size:14px;color:#666">The date is confirmed, so you can no longer cancel online. If something comes up, reply to this email.</p>`,
     ),
-    text: `Hi ${first},\n\nThe date is set for ${t.title}: ${fmtDateTime(d.starts_at)}.${t.location ? `\nWhere: ${t.location}` : ''}${t.price_cents ? `\nPrice: ${euros(t.price_cents)}` : ''}${tikkie ? `\nPay here: ${tikkie}` : ''}${extra ? `\n\n${extra}` : ''}\n\n${url}\n\nReply to this email if something comes up.`,
+    text: `Hi ${first},\n\nThe date is set for ${t.title}: ${fmtDateTime(d.starts_at)}.${t.location ? `\nWhere: ${t.location}` : ''}${pay.cents ? `\nPrice: ${euros(pay.cents)}` : ''}${tikkie ? `\nPay here: ${tikkie}` : ''}${extra ? `\n\n${extra}` : ''}\n\n${url}\n\nReply to this email if something comes up.`,
     attachments: [icsAttachment(t, d, origin, r)],
   };
 }
@@ -420,14 +438,15 @@ export async function confirm(c: Ctx) {
   if (!d) return redirect(`/admin/t/${t.id}`);
   const picked = new Set(strs(f, 'reg').map(Number));
   const tikkie = httpsOrEmpty(str(f, 'tikkie_url', 300)) || null;
+  const tikkieDiscount = httpsOrEmpty(str(f, 'tikkie_url_discount', 300)) || t.tikkie_url_discount;
   const location = str(f, 'location', 200) || null;
   const { regs } = await regsFor(db, t.id);
 
   await db.batch([
-    db.prepare("UPDATE tastings SET status = 'confirmed', confirmed_date_id = ?, tikkie_url = ?, location = ?, updated_at = datetime('now') WHERE id = ?").bind(d.id, tikkie, location, t.id),
+    db.prepare("UPDATE tastings SET status = 'confirmed', confirmed_date_id = ?, tikkie_url = ?, tikkie_url_discount = ?, location = ?, updated_at = datetime('now') WHERE id = ?").bind(d.id, tikkie, tikkieDiscount, location, t.id),
     ...regs.map((r) => db.prepare('UPDATE registrations SET status = ? WHERE id = ?').bind(picked.has(r.id) ? 'attending' : 'not_selected', r.id)),
   ]);
-  const t2 = { ...t, status: 'confirmed' as const, confirmed_date_id: d.id, tikkie_url: tikkie, location };
+  const t2 = { ...t, status: 'confirmed' as const, confirmed_date_id: d.id, tikkie_url: tikkie, tikkie_url_discount: tikkieDiscount, location };
   const res = await sendMail(
     c.env,
     regs.filter((r) => picked.has(r.id)).map((r) => confirmationMail(t2, d, r, c.url.origin, str(f, 'extra', 2000) || undefined)),
@@ -556,4 +575,42 @@ export async function feed(c: Ctx) {
 export async function feedReset(c: Ctx) {
   await setSetting(c.env.DB, 'feed_token', randomToken(24));
   return redirect('/admin', 'feedreset');
+}
+
+/* ---------- add a guest by hand ---------- */
+
+export async function addGuest(c: Ctx) {
+  const db = c.env.DB;
+  const t = await getTasting(db, intParam(c));
+  if (!t || !['open', 'confirmed'].includes(t.status)) return redirect('/admin');
+  const f = await c.req.formData();
+  const name = str(f, 'name', 100);
+  const email = str(f, 'email', 200).toLowerCase();
+  if (!name || !isEmail(email)) return redirect(`/admin/t/${t.id}`);
+  await db.prepare('INSERT INTO users (email, name) VALUES (?, ?) ON CONFLICT(email) DO UPDATE SET name = COALESCE(users.name, excluded.name)').bind(email, name).run();
+  const u = (await getUserByEmail(db, email))!;
+  const status = t.status === 'confirmed' ? 'attending' : 'interested';
+  await db
+    .prepare('INSERT INTO registrations (tasting_id, user_id, status) VALUES (?, ?, ?) ON CONFLICT(tasting_id, user_id) DO UPDATE SET status = excluded.status')
+    .bind(t.id, u.id, status)
+    .run();
+  const reg = await db.prepare('SELECT id FROM registrations WHERE tasting_id = ? AND user_id = ?').bind(t.id, u.id).first<{ id: number }>();
+  const r = (await regWithUser(db, reg!.id))!;
+  const url = `${c.url.origin}${BASE}/t/${t.slug}`;
+  let mail: Mail;
+  if (status === 'attending') {
+    const d = (await getDates(db, t.id)).find((x) => x.id === t.confirmed_date_id)!;
+    mail = confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined);
+  } else {
+    mail = {
+      to: email,
+      subject: `You're invited: ${t.title}`,
+      html: emailShell(
+        `<p>Hi ${esc(name.split(' ')[0])},</p><p>I added you to <b>${esc(t.title)}</b>. Log in with this email address to tick the dates that work and fill in allergies and diet.</p>${button(url, 'Open the tasting')}`,
+      ),
+      text: `I added you to ${t.title}. Log in with this email address to tick the dates that work: ${url}`,
+    };
+  }
+  const res = await sendMail(c.env, [mail]);
+  return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
 }

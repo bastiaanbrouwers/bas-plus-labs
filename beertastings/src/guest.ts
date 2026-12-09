@@ -15,7 +15,7 @@ import {
   type Registration,
 } from './db';
 import { BASE, randomToken, sha256, isEmail, str, strs, nowLocal, fmtDateTime, euros, base64Utf8 } from './util';
-import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips } from './views';
+import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, priceLine, priceFor } from './views';
 import { sendMail, emailShell, button } from './email';
 import { buildIcs } from './ics';
 
@@ -62,9 +62,9 @@ export async function list(c: Ctx) {
       </div>
       <div class="meta">
         <span>${whenLine(t, datesOf(t.id))}</span>
-        ${t.price_cents !== null ? html`<span>${euros(t.price_cents)} pp</span>` : ''}
+        ${t.price_cents !== null ? html`<span>${priceLine(t)}</span>` : ''}
         ${t.capacity ? html`<span>max ${t.capacity} people</span>` : ''}
-        <span>${b.length} ${b.length === 1 ? 'bottle' : 'bottles'}</span>
+        <span>${bottleCount(b)}</span>
       </div>
       ${t.description ? html`<div class="prose" style="margin-top:16px">${paragraphs(t.description)}</div>` : ''}
       ${breweryBlock(t)}
@@ -86,6 +86,13 @@ export async function list(c: Ctx) {
     ${past.length ? html`<p class="label">.past</p><div class="cards">${past.map((t) => card(t, true))}</div>` : ''}
   `,
   );
+}
+
+function bottleCount(b: Bottle[]) {
+  const tbc = b.filter((x) => /to be announced|more from|six more/i.test(x.name)).length;
+  const n = b.length - tbc;
+  if (!b.length) return 'bottle list to follow';
+  return `${n} ${n === 1 ? 'bottle' : 'bottles'}${tbc ? ' and more to follow' : ''}`;
 }
 
 /* ---------- tasting page ---------- */
@@ -114,8 +121,6 @@ export async function tastingPage(c: Ctx) {
   } else if (!c.user) {
     panel = html`<div class="box"><p>Log in to register. No password. You get a link by email.</p>
       <div class="actions" style="margin-top:16px"><a class="btn primary" href="${BASE}/login?next=${encodeURIComponent(`${BASE}/t/${t.slug}`)}">log in or sign up <span class="arr">↗</span></a></div></div>`;
-  } else if (!dates.length) {
-    panel = html`<div class="box"><p class="muted">Dates follow soon.</p></div>`;
   } else {
     panel = registerForm(t, dates, r, avail);
   }
@@ -132,7 +137,7 @@ export async function tastingPage(c: Ctx) {
     ${t.brewery_name ? html`<p class="lede" style="margin-top:8px">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
     <dl class="kv" style="margin-top:40px">
       <dt>when</dt><dd>${whenLine(t, dates)}</dd>
-      ${t.price_cents !== null ? html`<dt>price</dt><dd>${euros(t.price_cents)} per person</dd>` : ''}
+      ${t.price_cents !== null ? html`<dt>price</dt><dd>${priceLine(t)}</dd>` : ''}
       ${t.capacity ? html`<dt>seats</dt><dd>max ${t.capacity} people</dd>` : ''}
       <dt>where</dt><dd>${r?.status === 'attending' && t.location ? t.location : html`<span class="muted">shared with confirmed guests</span>`}</dd>
     </dl>
@@ -151,11 +156,12 @@ export async function tastingPage(c: Ctx) {
 }
 
 function attendingPanel(t: Tasting, conf: TastingDate, r: Registration) {
+  const pay = priceFor(t, r);
   return html`<div class="box">
     <dl class="kv">
       <dt>date</dt><dd><b>${fmtDateTime(conf.starts_at)}</b></dd>
       ${t.location ? html`<dt>address</dt><dd>${t.location}</dd>` : ''}
-      ${t.price_cents ? html`<dt>pay</dt><dd>${euros(t.price_cents)}${safeUrl(t.tikkie_url) ? html` · <a href="${safeUrl(t.tikkie_url)}" target="_blank" rel="noopener" style="color:var(--green)">pay with Tikkie ↗</a>` : html` <span class="muted">(payment link follows)</span>`}</dd>` : ''}
+      ${pay.cents ? html`<dt>pay</dt><dd>${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay with Tikkie ↗</a>` : html` <span class="muted">(payment link follows)</span>`}</dd>` : ''}
       ${r.bring_bottle ? html`<dt>your bottle</dt><dd>${r.bottle_text || 'to be decided'} ${bottleTag(r)}</dd>` : ''}
     </dl>
     <div class="actions" style="margin-top:24px"><a class="btn primary" href="${BASE}/t/${t.slug}/event.ics">add to calendar <span class="arr">↓</span></a></div>
@@ -168,11 +174,13 @@ function registerForm(t: Tasting, dates: TastingDate[], r: Registration | null, 
   const future = dates.filter((d) => d.starts_at >= now);
   const named = !!r?.bottle_text;
   return html`<form class="form" method="post" action="${BASE}/t/${t.slug}/register">
-    <fieldset>
+    ${future.length
+      ? html`<fieldset>
       <legend>which dates work for you <span class="req">*</span></legend>
       ${chips(future, avail)}
       <small class="muted small">Tick every date you can make. More dates means a better chance you're in.</small>
-    </fieldset>
+    </fieldset>`
+      : html`<div class="notice" style="margin:0">No dates yet${t.date_hint ? html`, planned for ${t.date_hint}` : ''}. Register your interest now and I email you to pick dates once they are set.</div>`}
     <fieldset>
       <label class="check"><input type="checkbox" id="bring" name="bring" value="1" ${r?.bring_bottle ? raw('checked') : ''}> <span>I'd like to bring a bottle to share</span></label>
       <div class="bring-fields">
@@ -199,7 +207,7 @@ export async function register(c: Ctx) {
   const f = await c.req.formData();
   const dateIds = new Set((await getDates(db, t.id)).filter((d) => d.starts_at >= nowLocal()).map((d) => d.id));
   const chosen = [...new Set(strs(f, 'dates').map(Number))].filter((id) => dateIds.has(id));
-  if (!chosen.length) return errorBack(c, t, 'Tick at least one date.');
+  if (!chosen.length && dateIds.size) return errorBack(c, t, 'Tick at least one date.');
 
   const bring = str(f, 'bring') === '1';
   const mode = str(f, 'bottle_mode');
@@ -274,7 +282,8 @@ export async function withdraw(c: Ctx) {
 export function tastingIcs(t: Tasting, conf: TastingDate, origin: string, r?: Registration | null) {
   const lines = [`Beer tasting hosted by Bas Brouwers.`];
   if (t.brewery_name) lines.push(`Brewery: ${t.brewery_name}`);
-  if (t.price_cents) lines.push(`Price: ${euros(t.price_cents)}${safeUrl(t.tikkie_url) ? `. Pay here: ${t.tikkie_url}` : ''}`);
+  const pay = priceFor(t, r ?? null);
+  if (pay.cents) lines.push(`Price: ${euros(pay.cents)}${safeUrl(pay.tikkie) ? `. Pay here: ${pay.tikkie}` : ''}`);
   if (r?.bring_bottle) lines.push(`Your bottle: ${r.bottle_text || 'to be decided'}`);
   lines.push(`${origin}${BASE}/t/${t.slug}`);
   return buildIcs([
@@ -423,7 +432,7 @@ export function profileForm(c: Ctx, error?: string) {
   const no = needUser(c);
   if (no) return no;
   const u = c.user!;
-  const welcome = !u.name;
+  const welcome = !u.name || !u.phone || !u.consent_at;
   const next = validNext(c.url.searchParams.get('next')) ?? '';
   return page(
     c,
