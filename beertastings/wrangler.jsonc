@@ -1,0 +1,16 @@
+{
+  // Beer tastings: registration, date polling and admin, served at bas.plus/beertastings.
+  // Runs on a route so it sits on the main domain without touching the bas-plus Worker.
+  "name": "labs-beertastings",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "bas.plus/beertastings*", "zone_name": "bas.plus" }],
+  "assets": { "directory": "./public" },
+  // No database_id on purpose: wrangler creates the database on first deploy.
+  // If that fails, create a D1 database called labs-beertastings and add its id here.
+  "d1_databases": [{ "binding": "DB", "database_name": "labs-beertastings" }],
+  // Settings and secrets live in the Cloudflare dashboard. keep_vars stops deploys wiping them.
+  "keep_vars": true,
+  "observability": { "enabled": true }
+}

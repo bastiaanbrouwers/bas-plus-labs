@@ -1,0 +1,180 @@
+import { randomToken } from './util';
+
+export interface User {
+  id: number;
+  email: string;
+  name: string | null;
+  phone: string | null;
+  allergies: string | null;
+  dietary: string | null;
+  beer_prefs: string | null;
+  untappd: string | null;
+  consent_at: string | null;
+  created_at: string;
+}
+
+export type TastingStatus = 'draft' | 'open' | 'confirmed' | 'done' | 'cancelled';
+
+export interface Tasting {
+  id: number;
+  slug: string;
+  title: string;
+  status: TastingStatus;
+  description: string | null;
+  price_cents: number | null;
+  capacity: number | null;
+  location: string | null;
+  duration_min: number;
+  brewery_name: string | null;
+  brewery_location: string | null;
+  brewery_info: string | null;
+  brewery_url: string | null;
+  brewery_untappd: string | null;
+  tikkie_url: string | null;
+  confirmed_date_id: number | null;
+}
+
+export interface TastingDate {
+  id: number;
+  tasting_id: number;
+  starts_at: string;
+}
+
+export interface Bottle {
+  id: number;
+  tasting_id: number;
+  sort: number;
+  name: string;
+  brewery: string | null;
+  style: string | null;
+  abv: string | null;
+  untappd_url: string | null;
+}
+
+export type RegStatus = 'interested' | 'attending' | 'not_selected';
+export type BottleStatus = 'pending' | 'approved' | 'denied';
+
+export interface Registration {
+  id: number;
+  tasting_id: number;
+  user_id: number;
+  status: RegStatus;
+  bring_bottle: number;
+  bottle_text: string | null;
+  bottle_status: BottleStatus | null;
+  note: string | null;
+  created_at: string;
+}
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT, phone TEXT, allergies TEXT, dietary TEXT, beer_prefs TEXT, untappd TEXT,
+    consent_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  `CREATE TABLE IF NOT EXISTS login_tokens (
+    hash TEXT PRIMARY KEY, email TEXT NOT NULL, next TEXT, ip TEXT,
+    expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS login_tokens_email ON login_tokens(email, created_at)`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS tastings (
+    id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    description TEXT, price_cents INTEGER, capacity INTEGER, location TEXT,
+    duration_min INTEGER NOT NULL DEFAULT 180,
+    brewery_name TEXT, brewery_location TEXT, brewery_info TEXT, brewery_url TEXT, brewery_untappd TEXT,
+    tikkie_url TEXT, confirmed_date_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS tasting_dates (
+    id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, starts_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS bottles (
+    id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL, brewery TEXT, style TEXT, abv TEXT, untappd_url TEXT)`,
+  `CREATE TABLE IF NOT EXISTS registrations (
+    id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'interested',
+    bring_bottle INTEGER NOT NULL DEFAULT 0, bottle_text TEXT, bottle_status TEXT, note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(tasting_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS availability (
+    registration_id INTEGER NOT NULL, date_id INTEGER NOT NULL,
+    PRIMARY KEY (registration_id, date_id))`,
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS dev_outbox (
+    id INTEGER PRIMARY KEY, to_addr TEXT, subject TEXT, html TEXT, attachments TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+];
+
+let ready: Promise<unknown> | null = null;
+
+/** Creates tables on first request of each isolate. Cheap: every statement is IF NOT EXISTS. */
+export function ensureSchema(db: D1Database) {
+  if (!ready) {
+    ready = db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => {
+      ready = null;
+      throw e;
+    });
+  }
+  return ready;
+}
+
+export async function getSetting(db: D1Database, key: string): Promise<string | null> {
+  const r = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
+  return r?.value ?? null;
+}
+
+export async function setSetting(db: D1Database, key: string, value: string) {
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value).run();
+}
+
+export async function feedToken(db: D1Database): Promise<string> {
+  let t = await getSetting(db, 'feed_token');
+  if (!t) {
+    t = randomToken(24);
+    await setSetting(db, 'feed_token', t);
+  }
+  return t;
+}
+
+export const getUserById = (db: D1Database, id: number) => db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<User>();
+export const getUserByEmail = (db: D1Database, email: string) => db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first<User>();
+
+export const getTastingBySlug = (db: D1Database, slug: string) => db.prepare('SELECT * FROM tastings WHERE slug = ?').bind(slug).first<Tasting>();
+export const getTasting = (db: D1Database, id: number) => db.prepare('SELECT * FROM tastings WHERE id = ?').bind(id).first<Tasting>();
+
+export async function getDates(db: D1Database, tastingId: number): Promise<TastingDate[]> {
+  return (await db.prepare('SELECT * FROM tasting_dates WHERE tasting_id = ? ORDER BY starts_at').bind(tastingId).all<TastingDate>()).results;
+}
+
+export async function getBottles(db: D1Database, tastingId: number): Promise<Bottle[]> {
+  return (await db.prepare('SELECT * FROM bottles WHERE tasting_id = ? ORDER BY sort, id').bind(tastingId).all<Bottle>()).results;
+}
+
+export const getRegistration = (db: D1Database, tastingId: number, userId: number) =>
+  db.prepare('SELECT * FROM registrations WHERE tasting_id = ? AND user_id = ?').bind(tastingId, userId).first<Registration>();
+
+export async function getAvailability(db: D1Database, registrationId: number): Promise<number[]> {
+  return (await db.prepare('SELECT date_id FROM availability WHERE registration_id = ?').bind(registrationId).all<{ date_id: number }>()).results.map((r) => r.date_id);
+}
+
+export async function deleteTasting(db: D1Database, id: number) {
+  await db.batch([
+    db.prepare('DELETE FROM availability WHERE registration_id IN (SELECT id FROM registrations WHERE tasting_id = ?)').bind(id),
+    db.prepare('DELETE FROM registrations WHERE tasting_id = ?').bind(id),
+    db.prepare('DELETE FROM bottles WHERE tasting_id = ?').bind(id),
+    db.prepare('DELETE FROM tasting_dates WHERE tasting_id = ?').bind(id),
+    db.prepare('DELETE FROM tastings WHERE id = ?').bind(id),
+  ]);
+}
+
+export async function deleteUser(db: D1Database, id: number) {
+  await db.batch([
+    db.prepare('DELETE FROM availability WHERE registration_id IN (SELECT id FROM registrations WHERE user_id = ?)').bind(id),
+    db.prepare('DELETE FROM registrations WHERE user_id = ?').bind(id),
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+    db.prepare('DELETE FROM login_tokens WHERE email = (SELECT email FROM users WHERE id = ?)').bind(id),
+    db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+  ]);
+}
