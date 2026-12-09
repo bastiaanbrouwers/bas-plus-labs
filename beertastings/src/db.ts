@@ -13,7 +13,7 @@ export interface User {
   created_at: string;
 }
 
-export type TastingStatus = 'draft' | 'open' | 'confirmed' | 'done' | 'cancelled';
+export type TastingStatus = 'concept' | 'planning' | 'live' | 'archived';
 
 export interface Tasting {
   id: number;
@@ -41,6 +41,7 @@ export interface TastingDate {
   id: number;
   tasting_id: number;
   starts_at: string;
+  kind: 'host' | 'set'; // host: proposed by Bas, set: chosen when confirming
 }
 
 export interface Bottle {
@@ -84,7 +85,7 @@ const SCHEMA = [
     hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS tastings (
     id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'draft',
+    status TEXT NOT NULL DEFAULT 'concept',
     description TEXT, price_cents INTEGER, capacity INTEGER, location TEXT,
     duration_min INTEGER NOT NULL DEFAULT 180,
     brewery_name TEXT, brewery_location TEXT, brewery_info TEXT, brewery_url TEXT, brewery_untappd TEXT,
@@ -92,7 +93,7 @@ const SCHEMA = [
     confirmed_date_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS tasting_dates (
-    id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, starts_at TEXT NOT NULL)`,
+    id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, starts_at TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'host')`,
   `CREATE TABLE IF NOT EXISTS bottles (
     id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL, brewery TEXT, style TEXT, abv TEXT, untappd_url TEXT)`,
@@ -105,6 +106,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS availability (
     registration_id INTEGER NOT NULL, date_id INTEGER NOT NULL,
     PRIMARY KEY (registration_id, date_id))`,
+  `CREATE TABLE IF NOT EXISTS free_days (
+    registration_id INTEGER NOT NULL, day TEXT NOT NULL,
+    PRIMARY KEY (registration_id, day))`,
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS dev_outbox (
     id INTEGER PRIMARY KEY, to_addr TEXT, subject TEXT, html TEXT, attachments TEXT,
@@ -116,12 +120,28 @@ let ready: Promise<unknown> | null = null;
 /** Creates tables on first request of each isolate. Cheap: every statement is IF NOT EXISTS. */
 export function ensureSchema(db: D1Database) {
   if (!ready) {
-    ready = db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => {
-      ready = null;
-      throw e;
-    });
+    ready = db
+      .batch(SCHEMA.map((s) => db.prepare(s)))
+      .then(() => migrate(db))
+      .catch((e) => {
+        ready = null;
+        throw e;
+      });
   }
   return ready;
+}
+
+/** Brings a database from an earlier version up to date. Safe to run every time. */
+async function migrate(db: D1Database) {
+  const cols = (await db.prepare('PRAGMA table_info(tasting_dates)').all<{ name: string }>()).results.map((c) => c.name);
+  if (!cols.includes('kind')) await db.prepare("ALTER TABLE tasting_dates ADD COLUMN kind TEXT NOT NULL DEFAULT 'host'").run();
+  // Old states: draft, open, confirmed, done, cancelled.
+  await db.batch([
+    db.prepare("UPDATE tastings SET status = 'planning' WHERE status = 'open' AND EXISTS (SELECT 1 FROM tasting_dates d WHERE d.tasting_id = tastings.id)"),
+    db.prepare("UPDATE tastings SET status = 'concept' WHERE status IN ('open','draft')"),
+    db.prepare("UPDATE tastings SET status = 'live' WHERE status = 'confirmed'"),
+    db.prepare("UPDATE tastings SET status = 'archived' WHERE status IN ('done','cancelled')"),
+  ]);
 }
 
 export async function getSetting(db: D1Database, key: string): Promise<string | null> {
@@ -163,8 +183,13 @@ export async function getAvailability(db: D1Database, registrationId: number): P
   return (await db.prepare('SELECT date_id FROM availability WHERE registration_id = ?').bind(registrationId).all<{ date_id: number }>()).results.map((r) => r.date_id);
 }
 
+export async function getFreeDays(db: D1Database, registrationId: number): Promise<string[]> {
+  return (await db.prepare('SELECT day FROM free_days WHERE registration_id = ? ORDER BY day').bind(registrationId).all<{ day: string }>()).results.map((r) => r.day);
+}
+
 export async function deleteTasting(db: D1Database, id: number) {
   await db.batch([
+    db.prepare('DELETE FROM free_days WHERE registration_id IN (SELECT id FROM registrations WHERE tasting_id = ?)').bind(id),
     db.prepare('DELETE FROM availability WHERE registration_id IN (SELECT id FROM registrations WHERE tasting_id = ?)').bind(id),
     db.prepare('DELETE FROM registrations WHERE tasting_id = ?').bind(id),
     db.prepare('DELETE FROM bottles WHERE tasting_id = ?').bind(id),
@@ -175,6 +200,7 @@ export async function deleteTasting(db: D1Database, id: number) {
 
 export async function deleteUser(db: D1Database, id: number) {
   await db.batch([
+    db.prepare('DELETE FROM free_days WHERE registration_id IN (SELECT id FROM registrations WHERE user_id = ?)').bind(id),
     db.prepare('DELETE FROM availability WHERE registration_id IN (SELECT id FROM registrations WHERE user_id = ?)').bind(id),
     db.prepare('DELETE FROM registrations WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),

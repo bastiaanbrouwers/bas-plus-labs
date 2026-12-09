@@ -4,26 +4,35 @@ Registration for Bas's beer tastings, at bas.plus/beertastings.
 
 ## what it does
 
+Every tasting is in one of four states. `src/state.ts` holds the rules.
+
+| state | guests see | button |
+| --- | --- | --- |
+| concept | the tasting, maybe without date or price | register interest |
+| planning | the dates Bas set, or a calendar to pick any day if he set none | register |
+| live | the confirmed date. Sign-ups stay open until max people is reached, then it shows sold out | sign up |
+| archived | nothing. Only Bas sees it in admin. Live tastings move here by themselves once they are over | |
+
+Start times follow a rule of thumb: weekdays 19:30, weekends 14:00 with food. Bas can change every date.
+
 Guests
 - Log in with a magic link by email. No passwords.
 - Fill in a profile once: name, phone, allergies, diet, beer preferences, Untappd username.
-- See upcoming tastings with price, brewery info and the bottle list with Untappd links.
-- Register interest, tick the dates that work, and offer a bottle (named or not sure yet). Without dates yet, they register interest and get dates later.
-- Withdraw while the date is still open. Once confirmed, they can't cancel online.
-- After confirmation: address, Tikkie link and an .ics calendar file, on the site and in the email.
+- See each tasting with price, brewery info and the bottle list with Untappd links.
+- Offer a bottle, named or not sure yet. An approved bottle can earn a discount.
+- Withdraw before the date is set. Once they're on the list, they can't cancel online.
+- On the list: address, Tikkie link and an .ics calendar file, on the site and in the email.
 - Delete their profile and all registrations any time.
 
 Bas (admin, the address in ADMIN_EMAIL)
-- Create and edit tastings: description, price, max people, address, brewery, possible dates, bottles.
-- See who can make which date, with totals. Pick a date, choose who's in, confirm.
-- Confirming sends every guest on the list an email with date, address, Tikkie link and the .ics file.
-- Approve or decline bottles. The guest gets a short email either way.
-- Add a guest by name and email. On a confirmed tasting they go straight on the list and get the confirmation email. On an open one they get an invite. They fill in phone, allergies and diet at first login.
-- Add or remove guests after confirming. Added guests get the confirmation email.
-- Give a discount to guests whose bottle you approve, with its own Tikkie link.
+- Create and edit tastings. Tap the days that work for him in a calendar.
+- Move a concept to planning, which emails everyone interested to pick dates.
+- See who can make which date. Pick one, choose who's in, confirm. Confirming sends the email with date, address, Tikkie link and .ics file, and makes the tasting live.
+- Set a date straight away from concept, for a fixed group.
+- Add a guest by name and email. On a live tasting they go straight on the list.
+- Approve or decline bottles. Add or remove guests after confirming.
 - Email everyone on the list, or everyone registered.
-- Subscribe to a private calendar feed in Google Calendar with every confirmed tasting and its guest list.
-- New registrations land in Bas's inbox.
+- Subscribe to a private calendar feed in Google Calendar with every live tasting and its guest list.
 
 ## first tastings
 

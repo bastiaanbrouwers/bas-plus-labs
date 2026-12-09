@@ -1,32 +1,46 @@
 import type { Ctx } from './app';
 import { page, redirect, notFound } from './app';
-import { html, raw, paragraphs, safeUrl, esc } from './html';
-import { getTasting, getDates, getBottles, deleteTasting, feedToken, setSetting, getSetting, getUserByEmail, type Tasting, type TastingDate, type Registration, type User } from './db';
-import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros, nowLocal } from './util';
-import { statusTag, bottleTag, priceFor } from './views';
+import { html, raw, paragraphs, esc } from './html';
+import {
+  getTasting,
+  getDates,
+  getBottles,
+  deleteTasting,
+  feedToken,
+  setSetting,
+  getSetting,
+  getUserByEmail,
+  type Tasting,
+  type TastingDate,
+  type TastingStatus,
+  type Registration,
+  type User,
+} from './db';
+import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros } from './util';
+import { statusTag, bottleTag, calendar } from './views';
+import { effectiveStatus, hostDates, spotsLeft, defaultTime, isDay, todayLocal, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { sendMail, emailShell, button, type Mail } from './email';
+import { confirmationMail } from './confirm';
 import { buildIcs } from './ics';
-import { icsAttachment } from './guest';
 
 type RegRow = Registration & Pick<User, 'name' | 'email' | 'phone' | 'allergies' | 'dietary' | 'beer_prefs' | 'untappd'>;
 
+const REG_SELECT = 'SELECT r.*, u.name, u.email, u.phone, u.allergies, u.dietary, u.beer_prefs, u.untappd FROM registrations r JOIN users u ON u.id = r.user_id';
+
 async function regsFor(db: D1Database, tastingId: number) {
-  const regs = (
-    await db
-      .prepare(
-        'SELECT r.*, u.name, u.email, u.phone, u.allergies, u.dietary, u.beer_prefs, u.untappd FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.tasting_id = ? ORDER BY r.created_at',
-      )
-      .bind(tastingId)
-      .all<RegRow>()
-  ).results;
-  const av = (
-    await db.prepare('SELECT a.registration_id, a.date_id FROM availability a JOIN registrations r ON r.id = a.registration_id WHERE r.tasting_id = ?').bind(tastingId).all<{ registration_id: number; date_id: number }>()
-  ).results;
-  const has = (regId: number, dateId: number) => av.some((a) => a.registration_id === regId && a.date_id === dateId);
-  return { regs, has };
+  const [regs, av, fd] = await Promise.all([
+    db.prepare(`${REG_SELECT} WHERE r.tasting_id = ? ORDER BY r.created_at`).bind(tastingId).all<RegRow>(),
+    db.prepare('SELECT a.registration_id, a.date_id FROM availability a JOIN registrations r ON r.id = a.registration_id WHERE r.tasting_id = ?').bind(tastingId).all<{ registration_id: number; date_id: number }>(),
+    db.prepare('SELECT f.registration_id, f.day FROM free_days f JOIN registrations r ON r.id = f.registration_id WHERE r.tasting_id = ?').bind(tastingId).all<{ registration_id: number; day: string }>(),
+  ]);
+  const has = (regId: number, dateId: number) => av.results.some((a) => a.registration_id === regId && a.date_id === dateId);
+  const hasDay = (regId: number, day: string) => fd.results.some((a) => a.registration_id === regId && a.day === day);
+  return { regs: regs.results, has, hasDay, freeDays: fd.results };
 }
 
+const regWithUser = (db: D1Database, id: number) => db.prepare(`${REG_SELECT} WHERE r.id = ?`).bind(id).first<RegRow>();
 const intParam = (c: Ctx) => parseInt(c.params[0], 10);
+const confOf = (t: Tasting, dates: TastingDate[]) => dates.find((d) => d.id === t.confirmed_date_id) ?? null;
 
 /* ---------- index ---------- */
 
@@ -36,14 +50,33 @@ export async function index(c: Ctx) {
     await db
       .prepare(
         `SELECT t.*, (SELECT COUNT(*) FROM registrations r WHERE r.tasting_id = t.id) AS n,
+         (SELECT COUNT(*) FROM registrations r WHERE r.tasting_id = t.id AND r.status = 'attending') AS att,
          (SELECT COUNT(*) FROM registrations r WHERE r.tasting_id = t.id AND r.bring_bottle = 1 AND r.bottle_status = 'pending') AS pending,
-         (SELECT starts_at FROM tasting_dates d WHERE d.id = t.confirmed_date_id) AS conf
-         FROM tastings t ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'confirmed' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END, t.id DESC`,
+         d.starts_at AS conf
+         FROM tastings t LEFT JOIN tasting_dates d ON d.id = t.confirmed_date_id ORDER BY t.id DESC`,
       )
-      .all<Tasting & { n: number; pending: number; conf: string | null }>()
+      .all<Tasting & { n: number; att: number; pending: number; conf: string | null }>()
   ).results;
+  const withState = rows.map((t) => ({ ...t, state: effectiveStatus(t, t.conf ? ({ starts_at: t.conf } as TastingDate) : null) }));
   const feed = `${c.url.origin}${BASE}/calendar/${await feedToken(db)}.ics`;
   const guests = await db.prepare('SELECT COUNT(*) AS n FROM users WHERE name IS NOT NULL').first<{ n: number }>();
+
+  const group = (state: TastingStatus, intro: string) => {
+    const list = withState.filter((t) => t.state === state);
+    if (state === 'live') list.sort((a, b) => (a.conf ?? '').localeCompare(b.conf ?? ''));
+    return html`<p class="label">.${state}</p>
+    <p class="muted small" style="margin:-8px 0 16px">${intro}</p>
+    ${list.length
+      ? html`<div class="scroll"><table>
+        <thead><tr><th>tasting</th><th>when</th><th class="c">registered</th><th class="c">on the list</th><th class="c">bottles to check</th></tr></thead>
+        <tbody>${list.map(
+          (t) => html`<tr><td><a href="${BASE}/admin/t/${t.id}">${t.title}</a></td>
+          <td class="muted">${t.conf ? fmtDateTime(t.conf) : t.date_hint || '·'}</td><td class="c">${t.n}</td>
+          <td class="c">${t.state === 'live' || t.state === 'archived' ? `${t.att}${t.capacity ? ` / ${t.capacity}` : ''}` : '·'}</td>
+          <td class="c ${t.pending ? 'yes' : 'muted'}">${t.pending || '·'}</td></tr>`,
+        )}</tbody></table></div>`
+      : html`<p class="muted small">None.</p>`}`;
+  };
 
   return page(
     c,
@@ -54,20 +87,15 @@ export async function index(c: Ctx) {
       <a class="btn primary" href="${BASE}/admin/new">new tasting <span class="arr">+</span></a>
     </div>
     ${!c.env.RESEND_API_KEY ? html`<div class="notice warn" style="margin-top:32px">Email is off. Add the RESEND_API_KEY secret in Cloudflare to send login links and confirmations.</div>` : ''}
-    <p class="label">.tastings</p>
-    ${rows.length
-      ? html`<div class="scroll"><table>
-        <thead><tr><th>tasting</th><th>status</th><th>date</th><th class="c">registered</th><th class="c">bottles to check</th></tr></thead>
-        <tbody>${rows.map(
-          (t) => html`<tr><td><a href="${BASE}/admin/t/${t.id}">${t.title}</a></td><td>${statusTag(t, !!t.conf && t.conf < nowLocal())}</td>
-          <td class="muted">${t.conf ? fmtDateTime(t.conf) : '·'}</td><td class="c">${t.n}</td><td class="c ${t.pending ? 'yes' : 'muted'}">${t.pending || '·'}</td></tr>`,
-        )}</tbody></table></div>`
-      : html`<p class="muted">No tastings yet.</p>`}
-    <p class="muted small" style="margin-top:12px">${guests?.n ?? 0} guests with a profile.</p>
+    ${group('live', 'Date confirmed. Sign-ups stay open until the tasting is full.')}
+    ${group('planning', 'Guests register and pick dates.')}
+    ${group('concept', 'Guests register interest. No dates yet.')}
+    ${group('archived', 'Past or closed. Only you can see these.')}
+    <p class="muted small" style="margin-top:24px">${guests?.n ?? 0} guests with a profile.</p>
 
     <p class="label">.your calendar</p>
     <div class="box">
-      <p>Subscribe to this link in Google Calendar to see every confirmed tasting, with the guest list.</p>
+      <p>Subscribe to this link in Google Calendar to see every live tasting, with the guest list.</p>
       <p style="margin-top:12px"><code>${feed}</code></p>
       <p class="muted small" style="margin-top:12px">Google Calendar: other calendars, plus, from URL. Google refreshes subscribed calendars on its own schedule, so changes can take a few hours to show. Keep the link private.</p>
       <form method="post" action="${BASE}/admin/feed/reset" style="margin-top:16px" onsubmit="return confirm('The old link stops working. Continue?')"><button class="btn quiet small" type="submit">make a new link</button></form>
@@ -82,7 +110,7 @@ export async function editForm(c: Ctx, error?: string) {
   const id = c.params[0] ? intParam(c) : null;
   const t = id ? await getTasting(db, id) : null;
   if (id && !t) return notFound(c);
-  const dates = t ? await getDates(db, t.id) : [];
+  const dates = t ? (await getDates(db, t.id)).filter((d) => d.kind === 'host') : [];
   const bottles = t ? await getBottles(db, t.id) : [];
   const v = (k: keyof Tasting) => (t ? (t[k] ?? '') : '');
 
@@ -91,7 +119,8 @@ export async function editForm(c: Ctx, error?: string) {
   const bottleRow = (b?: (typeof bottles)[number]) =>
     html`<div class="rowline"><input type="text" name="b_name" placeholder="Beer" value="${b?.name ?? ''}" maxlength="150"><input type="text" name="b_brewery" placeholder="Brewery" value="${b?.brewery ?? ''}" maxlength="150"><input type="text" name="b_style" placeholder="Style" value="${b?.style ?? ''}" maxlength="80"><input type="text" name="b_abv" placeholder="ABV" value="${b?.abv ?? ''}" maxlength="10"><input type="text" inputmode="url" name="b_url" placeholder="Untappd link" value="${b?.untappd_url ?? ''}" maxlength="300"><button type="button" class="btn quiet small" data-remove>remove</button></div>`;
 
-  const statuses = t?.status === 'confirmed' ? ['confirmed'] : ['draft', 'open', 'done', 'cancelled'];
+  const statuses: TastingStatus[] = t?.status === 'live' ? ['live'] : ['concept', 'planning', 'archived'];
+  const picked = new Set(dates.map((d) => d.starts_at.slice(0, 10)));
 
   return page(
     c,
@@ -103,19 +132,19 @@ export async function editForm(c: Ctx, error?: string) {
     <form class="form" method="post" action="${BASE}/admin/${t ? `t/${t.id}/edit` : 'new'}" style="max-width:none;margin-top:32px">
       <div class="split">
         <label class="field"><span>title <span class="req">*</span></span><input type="text" name="title" required maxlength="120" value="${v('title')}"></label>
-        <label class="field"><span>status</span><select name="status">${statuses.map((s) => html`<option ${(t?.status ?? 'draft') === s ? raw('selected') : ''}>${s}</option>`)}</select>
-          <small>Draft is only visible to you. Open lets guests register. Confirm a date from the tasting page.</small></label>
+        <label class="field"><span>state</span><select name="status">${statuses.map((s) => html`<option value="${s}" ${(t?.status ?? 'concept') === s ? raw('selected') : ''}>${s}</option>`)}</select>
+          <small>Concept: register interest. Planning: register and pick dates. Live: set by confirming a date on the tasting page.</small></label>
       </div>
       <label class="field"><span>description</span><textarea name="description" maxlength="3000">${v('description')}</textarea></label>
       <div class="split">
-        <label class="field"><span>price per person (€)</span><input type="text" name="price" inputmode="decimal" value="${t?.price_cents != null ? (t.price_cents / 100).toString().replace('.', ',') : ''}" placeholder="25"></label>
-        <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${v('capacity')}"></label>
-        <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${v('location')}"><small>Only shown to confirmed guests.</small></label>
+        <label class="field"><span>price per person (€)</span><input type="text" name="price" inputmode="decimal" value="${t?.price_cents != null ? (t.price_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty shows 'price to follow'"></label>
+        <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${v('capacity')}"><small>When live, the tasting is sold out once this many are on the list.</small></label>
+        <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${v('location')}"><small>Only shown to guests on the list.</small></label>
         <label class="field"><span>length in minutes</span><input type="number" name="duration_min" min="30" max="720" step="15" value="${t?.duration_min ?? 180}"></label>
-        <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="https://tikkie.me/pay/…"><small>Goes in the confirmation email. You can also add it when you confirm.</small></label>
-        <label class="field"><span>discount for an approved bottle (€)</span><input type="text" name="bottle_discount" inputmode="decimal" value="${t?.bottle_discount_cents != null ? (t.bottle_discount_cents / 100).toString().replace('.', ',') : ''}" placeholder="25"><small>Leave empty for no discount.</small></label>
+        <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="https://tikkie.me/pay/…"><small>Goes in the confirmation email.</small></label>
+        <label class="field"><span>discount for an approved bottle (€)</span><input type="text" name="bottle_discount" inputmode="decimal" value="${t?.bottle_discount_cents != null ? (t.bottle_discount_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty for no discount"></label>
         <label class="field"><span>tikkie link with discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${v('tikkie_url_discount')}" placeholder="https://tikkie.me/pay/…"><small>Sent to guests whose bottle you approved.</small></label>
-        <label class="field"><span>when, roughly</span><input type="text" name="date_hint" maxlength="80" value="${v('date_hint')}" placeholder="March to April 2027"><small>Shown until you add real dates.</small></label>
+        <label class="field"><span>when, roughly</span><input type="text" name="date_hint" maxlength="80" value="${v('date_hint')}" placeholder="March to April 2027"><small>Shown until there is a date.</small></label>
       </div>
 
       <p class="label">.the brewery</p>
@@ -127,10 +156,12 @@ export async function editForm(c: Ctx, error?: string) {
       </div>
       <label class="field"><span>about the brewery</span><textarea name="brewery_info" maxlength="5000">${v('brewery_info')}</textarea></label>
 
-      <p class="label">.possible dates</p>
-      <p class="muted small">Guests tick the dates that work. You pick one afterwards.${t?.status === 'confirmed' ? ' The confirmed date cannot be removed.' : ''}</p>
-      <div class="rows" id="dates">${dates.length ? dates.map(dateRow) : dateRow()}</div>
-      <div><button type="button" class="btn quiet small" data-add="dates">add a date</button></div>
+      <p class="label">.dates that work for you</p>
+      <p class="muted small">Tap the days that work for you. In planning, guests can only pick from these. Leave it empty and guests pick any day they like. Weekdays default to ${WEEKDAY_TIME}, weekends to ${WEEKEND_TIME}. Change any time on the right.</p>
+      <div class="split" style="align-items:start">
+        <div id="host-cal">${calendar('host_pick', picked, todayLocal(), 9)}</div>
+        <div class="rows" id="dates">${dates.map(dateRow)}</div>
+      </div>
       <template id="tpl-dates">${dateRow()}</template>
 
       <p class="label">.the bottles</p>
@@ -141,11 +172,33 @@ export async function editForm(c: Ctx, error?: string) {
       <div style="margin-top:24px"><button class="btn primary" type="submit">save <span class="arr">↗</span></button></div>
     </form>
     <script>
+      const rows = document.getElementById('dates');
+      const tpl = document.getElementById('tpl-dates');
+      const timeFor = (day) => [0, 6].includes(new Date(day + 'T00:00:00Z').getUTCDay()) ? '${raw(WEEKEND_TIME)}' : '${raw(WEEKDAY_TIME)}';
+      const sortRows = () => [...rows.children].sort((a, b) => a.querySelector('[name=date_at]').value.localeCompare(b.querySelector('[name=date_at]').value)).forEach((r) => rows.append(r));
+      document.getElementById('host-cal').addEventListener('change', (e) => {
+        const box = e.target.closest('input[name=host_pick]');
+        if (!box) return;
+        const day = box.value;
+        if (box.checked) {
+          const row = tpl.content.cloneNode(true);
+          row.querySelector('[name=date_at]').value = day + 'T' + timeFor(day);
+          rows.append(row);
+          sortRows();
+        } else {
+          [...rows.children].filter((r) => r.querySelector('[name=date_at]').value.startsWith(day)).forEach((r) => r.remove());
+        }
+      });
       document.addEventListener('click', (e) => {
         const add = e.target.closest('[data-add]');
         if (add) { const id = add.dataset.add; document.getElementById(id).append(document.getElementById('tpl-' + id).content.cloneNode(true)); }
         const rm = e.target.closest('[data-remove]');
-        if (rm) rm.closest('.rowline').remove();
+        if (rm) {
+          const row = rm.closest('.rowline');
+          const at = row.querySelector('[name=date_at]');
+          if (at) { const box = document.querySelector('input[name=host_pick][value="' + at.value.slice(0, 10) + '"]'); if (box) box.checked = false; }
+          row.remove();
+        }
       });
     </script>`,
   );
@@ -160,11 +213,11 @@ export async function save(c: Ctx) {
 
   const title = str(f, 'title', 120);
   if (!title) return editForm(c, 'A title is needed.');
-  let status = str(f, 'status');
-  if (t?.status === 'confirmed') status = 'confirmed';
-  else if (!['draft', 'open', 'done', 'cancelled'].includes(status)) status = 'draft';
+  let status = str(f, 'status') as TastingStatus;
+  if (t?.status === 'live') status = 'live';
+  else if (!['concept', 'planning', 'archived'].includes(status)) status = 'concept';
 
-  // Dates: keep ids so existing availability survives edits.
+  // Host dates. Ids are kept so guests' ticks survive edits.
   const dateIds = strs(f, 'date_id');
   const dateAts = strs(f, 'date_at');
   const dateRows: { id: number | null; at: string }[] = [];
@@ -173,15 +226,19 @@ export async function save(c: Ctx) {
     if (!isLocalDateTime(dateAts[i])) return editForm(c, 'One of the dates is not a valid date and time.');
     dateRows.push({ id: intOrNull(dateIds[i] ?? ''), at: dateAts[i] });
   }
-  if (t?.confirmed_date_id && !dateRows.some((d) => d.id === t.confirmed_date_id)) return editForm(c, 'The confirmed date cannot be removed. Reopen the tasting first.');
+  const existing = t ? (await getDates(db, t.id)).filter((d) => d.kind === 'host') : [];
+  if (t?.confirmed_date_id && existing.some((d) => d.id === t.confirmed_date_id) && !dateRows.some((d) => d.id === t.confirmed_date_id))
+    return editForm(c, 'The confirmed date cannot be removed. Change the date from the tasting page first.');
 
-  const bottles = strs(f, 'b_name').map((name, i) => ({
-    name: name.slice(0, 150),
-    brewery: strs(f, 'b_brewery')[i]?.slice(0, 150) || null,
-    style: strs(f, 'b_style')[i]?.slice(0, 80) || null,
-    abv: strs(f, 'b_abv')[i]?.replace(',', '.').slice(0, 10) || null,
-    url: httpsOrEmpty(strs(f, 'b_url')[i] ?? '') || null,
-  })).filter((b) => b.name);
+  const bottles = strs(f, 'b_name')
+    .map((name, i) => ({
+      name: name.slice(0, 150),
+      brewery: strs(f, 'b_brewery')[i]?.slice(0, 150) || null,
+      style: strs(f, 'b_style')[i]?.slice(0, 80) || null,
+      abv: strs(f, 'b_abv')[i]?.replace(',', '.').slice(0, 10) || null,
+      url: httpsOrEmpty(strs(f, 'b_url')[i] ?? '') || null,
+    }))
+    .filter((b) => b.name);
 
   const vals = {
     title,
@@ -220,16 +277,14 @@ export async function save(c: Ctx) {
     tid = r!.id;
   }
 
-  const existing = await getDates(db, tid);
   const keep = new Set(dateRows.filter((d) => d.id).map((d) => d.id!));
-  const removed = existing.filter((d) => !keep.has(d.id)).map((d) => d.id);
   const stmts: D1PreparedStatement[] = [];
-  for (const rid of removed) {
-    stmts.push(db.prepare('DELETE FROM availability WHERE date_id = ?').bind(rid), db.prepare('DELETE FROM tasting_dates WHERE id = ?').bind(rid));
+  for (const d of existing.filter((d) => !keep.has(d.id))) {
+    stmts.push(db.prepare('DELETE FROM availability WHERE date_id = ?').bind(d.id), db.prepare('DELETE FROM tasting_dates WHERE id = ?').bind(d.id));
   }
   for (const d of dateRows) {
     if (d.id && existing.some((e) => e.id === d.id)) stmts.push(db.prepare('UPDATE tasting_dates SET starts_at = ? WHERE id = ?').bind(d.at, d.id));
-    else stmts.push(db.prepare('INSERT INTO tasting_dates (tasting_id, starts_at) VALUES (?, ?)').bind(tid, d.at));
+    else stmts.push(db.prepare("INSERT INTO tasting_dates (tasting_id, starts_at, kind) VALUES (?, ?, 'host')").bind(tid, d.at));
   }
   stmts.push(db.prepare('DELETE FROM bottles WHERE tasting_id = ?').bind(tid));
   bottles.forEach((b, i) =>
@@ -244,14 +299,53 @@ export async function remove(c: Ctx) {
   return redirect('/admin', 'saved');
 }
 
+/* ---------- states ---------- */
+
+/** Leaves live: drops the confirmed date and puts everyone back to registered. */
+function unconfirm(db: D1Database, id: number) {
+  return [
+    db.prepare('UPDATE tastings SET confirmed_date_id = NULL WHERE id = ?').bind(id),
+    db.prepare("DELETE FROM tasting_dates WHERE tasting_id = ? AND kind = 'set'").bind(id),
+    db.prepare("UPDATE registrations SET status = 'interested' WHERE tasting_id = ?").bind(id),
+  ];
+}
+
 export async function setStatus(c: Ctx) {
   const db = c.env.DB;
   const t = await getTasting(db, intParam(c));
   if (!t) return notFound(c);
-  const s = str(await c.req.formData(), 'status');
-  if (!['draft', 'open', 'done', 'cancelled'].includes(s)) return redirect(`/admin/t/${t.id}`);
-  await db.prepare("UPDATE tastings SET status = ?, updated_at = datetime('now') WHERE id = ?").bind(s, t.id).run();
-  return redirect(`/admin/t/${t.id}`, 'saved');
+  const f = await c.req.formData();
+  const s = str(f, 'status') as TastingStatus;
+  if (!['concept', 'planning', 'archived'].includes(s)) return redirect(`/admin/t/${t.id}`);
+  const stmts = [db.prepare("UPDATE tastings SET status = ?, updated_at = datetime('now') WHERE id = ?").bind(s, t.id)];
+  if (s !== 'archived' && t.confirmed_date_id) stmts.push(...unconfirm(db, t.id));
+  await db.batch(stmts);
+
+  if (s === 'planning' && str(f, 'notify') === '1') {
+    const { regs } = await regsFor(db, t.id);
+    const url = `${c.url.origin}${BASE}/t/${t.slug}`;
+    const res = await sendMail(
+      c.env,
+      regs.map((r) => ({
+        to: r.email,
+        subject: `Pick your dates: ${t.title}`,
+        html: emailShell(
+          `<p>Hi ${esc((r.name || '').split(' ')[0])},</p><p>You registered interest in <b>${esc(t.title)}</b>. Planning has started. Tick the dates that work for you and I pick the one most people can make.</p>${button(url, 'Pick your dates')}`,
+        ),
+        text: `Planning has started for ${t.title}. Tick the dates that work for you: ${url}`,
+      })),
+    );
+    return redirect(`/admin/t/${t.id}`, res.ok ? 'planning' : 'mailfail');
+  }
+  return redirect(`/admin/t/${t.id}`, 'status');
+}
+
+export async function reopen(c: Ctx) {
+  const db = c.env.DB;
+  const t = await getTasting(db, intParam(c));
+  if (!t) return notFound(c);
+  await db.batch([db.prepare("UPDATE tastings SET status = 'planning', updated_at = datetime('now') WHERE id = ?").bind(t.id), ...unconfirm(db, t.id)]);
+  return redirect(`/admin/t/${t.id}`, 'reopened');
 }
 
 /* ---------- tasting overview ---------- */
@@ -261,14 +355,53 @@ export async function tasting(c: Ctx) {
   const t = await getTasting(db, intParam(c));
   if (!t) return notFound(c);
   const dates = await getDates(db, t.id);
-  const { regs, has } = await regsFor(db, t.id);
-  const counts = dates.map((d) => regs.filter((r) => has(r.id, d.id)).length);
-  const max = Math.max(0, ...counts);
-  const conf = dates.find((d) => d.id === t.confirmed_date_id);
-  const isOpen = t.status === 'open';
-  const isConf = t.status === 'confirmed';
+  const conf = confOf(t, dates);
+  const state = effectiveStatus(t, conf);
+  const { regs, has, hasDay, freeDays } = await regsFor(db, t.id);
+  const host = hostDates(dates);
   const attending = regs.filter((r) => r.status === 'attending');
+  const left = spotsLeft(t, attending.length);
   const bottleReqs = regs.filter((r) => r.bring_bottle);
+  const onList = state === 'live' || state === 'archived';
+
+  // Availability: Bas's dates as columns, or the days guests picked freely.
+  let availability = html``;
+  if (state === 'planning' && host.length && regs.length) {
+    const counts = host.map((d) => regs.filter((r) => has(r.id, d.id)).length);
+    const max = Math.max(0, ...counts);
+    availability = html`<div class="scroll"><table>
+      <thead><tr><th>guest</th>${host.map((d) => {
+        const ch = fmtChip(d.starts_at);
+        return html`<th class="c">${ch.day}<br>${ch.time}</th>`;
+      })}</tr></thead>
+      <tbody>${regs.map((r) => html`<tr><td>${r.name}</td>${host.map((d) => html`<td class="c ${has(r.id, d.id) ? 'yes' : 'muted'}">${has(r.id, d.id) ? '●' : '·'}</td>`)}</tr>`)}</tbody>
+      <tfoot><tr><td>total</td>${counts.map((n) => html`<td class="c ${n === max && n > 0 ? 'yes' : ''}">${n}</td>`)}</tr>
+      <tr><td></td>${host.map((d, i) => html`<td class="c"><a class="btn small ${counts[i] === max && max > 0 ? 'primary' : 'quiet'}" href="${BASE}/admin/t/${t.id}/confirm?date=${d.id}">pick</a></td>`)}</tr></tfoot>
+    </table></div>`;
+  } else if (state === 'planning' && freeDays.length) {
+    const tally = [...new Set(freeDays.map((f) => f.day))]
+      .filter((d) => d >= todayLocal())
+      .map((day) => ({ day, who: regs.filter((r) => hasDay(r.id, day)) }))
+      .sort((a, b) => b.who.length - a.who.length || a.day.localeCompare(b.day));
+    const max = tally[0]?.who.length ?? 0;
+    availability = html`<p class="muted small" style="margin-bottom:12px">You set no dates, so guests picked their own days. Best first.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>day</th><th class="c">guests</th><th>who</th><th></th></tr></thead>
+      <tbody>${tally.map(
+        (x) => html`<tr><td>${fmtChip(x.day + 'T' + defaultTime(x.day)).day}</td><td class="c ${x.who.length === max ? 'yes' : ''}">${x.who.length}</td>
+        <td class="small">${x.who.map((r) => r.name).join(', ')}</td>
+        <td style="text-align:right"><a class="btn small ${x.who.length === max ? 'primary' : 'quiet'}" href="${BASE}/admin/t/${t.id}/confirm?day=${x.day}">pick</a></td></tr>`,
+      )}</tbody></table></div>`;
+  } else if (state === 'planning') {
+    availability = html`<p class="muted">${regs.length ? 'Nobody has picked dates yet.' : 'No registrations yet.'}${host.length ? '' : ' You set no dates, so guests pick any day.'}</p>`;
+  }
+
+  const actions = {
+    concept: html`${statusForm(t, 'planning', 'start planning and email guests', 'primary', true)}<a class="btn small quiet" href="${BASE}/admin/t/${t.id}/confirm">set the date now</a>`,
+    planning: html`<a class="btn small quiet" href="${BASE}/admin/t/${t.id}/confirm">set another date</a>${statusForm(t, 'concept', 'back to concept', 'quiet')}`,
+    live: html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/reopen" onsubmit="return confirm('Back to planning? The date is dropped and guests keep their registrations.')"><button class="btn small quiet" type="submit">change the date</button></form>${statusForm(t, 'archived', 'archive', 'quiet')}`,
+    archived: html`${statusForm(t, 'planning', 'back to planning', 'quiet')}${statusForm(t, 'concept', 'back to concept', 'quiet')}`,
+  }[state];
 
   return page(
     c,
@@ -277,34 +410,16 @@ export async function tasting(c: Ctx) {
     <p class="mono small muted"><a href="${BASE}/admin" style="text-decoration:none">← admin</a></p>
     <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:24px">
       <h1 class="h2">${t.title}</h1>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:8px">${statusTag(t, false)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:8px">${statusTag(state, state === 'live' && left === 0)}</div>
     </div>
-    <p class="muted" style="margin-top:8px">${conf ? `${fmtDateTime(conf.starts_at)} · ${attending.length} on the list` : `${regs.length} registered · ${dates.length ? `${dates.length} possible dates` : t.date_hint || 'no dates yet'}`}${t.price_cents != null ? ` · ${euros(t.price_cents)} pp` : ''}${t.bottle_discount_cents ? ` · ${euros(t.bottle_discount_cents)} off with a bottle` : ''}${t.capacity ? ` · max ${t.capacity}` : ''}</p>
+    <p class="muted" style="margin-top:8px">${conf ? `${fmtDateTime(conf.starts_at)} · ${attending.length}${t.capacity ? ` of ${t.capacity}` : ''} on the list` : `${regs.length} registered · ${host.length ? `${host.length} dates from you` : t.date_hint || 'no dates yet'}`}${t.price_cents != null ? ` · ${euros(t.price_cents)} pp` : ' · price to follow'}${t.bottle_discount_cents ? ` · ${euros(t.bottle_discount_cents)} off with a bottle` : ''}</p>
     <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
       <a class="btn small" href="${BASE}/admin/t/${t.id}/edit">edit</a>
       <a class="btn small quiet" href="${BASE}/t/${t.slug}">view as guest ↗</a>
-      ${t.status === 'draft' ? statusBtn(t, 'open', 'open for registration', 'primary') : ''}
-      ${isConf ? html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/reopen" onsubmit="return confirm('Back to picking a date? Guests keep their registrations.')"><button class="btn small quiet" type="submit">change the date</button></form>` : ''}
-      ${isConf ? statusBtn(t, 'done', 'mark as done', 'quiet') : ''}
+      ${actions}
     </div>
 
-    <p class="label">.dates</p>
-    ${dates.length && regs.length
-      ? html`<div class="scroll"><table>
-        <thead><tr><th>guest</th>${dates.map((d) => {
-          const ch = fmtChip(d.starts_at);
-          return html`<th class="c ${d.id === t.confirmed_date_id ? 'best' : ''}">${ch.day}<br>${ch.time}</th>`;
-        })}${isConf ? html`<th>on the list</th>` : ''}</tr></thead>
-        <tbody>${regs.map(
-          (r) => html`<tr><td>${r.name}</td>${dates.map((d) => html`<td class="c ${has(r.id, d.id) ? 'yes' : 'muted'}">${has(r.id, d.id) ? '●' : '·'}</td>`)}
-          ${isConf ? html`<td><span class="${r.status === 'attending' ? 'yes' : 'muted'}">${r.status === 'attending' ? 'yes' : 'no'}</span>
-            <form class="inline" method="post" action="${BASE}/admin/r/${r.id}/attend"><input type="hidden" name="action" value="${r.status === 'attending' ? 'remove' : 'add'}">
-            <button class="linkbtn small" type="submit" style="margin-left:8px">${r.status === 'attending' ? 'remove' : 'add and email'}</button></form></td>` : ''}</tr>`,
-        )}</tbody>
-        <tfoot><tr><td>total</td>${counts.map((n, i) => html`<td class="c ${n === max && n > 0 ? 'yes' : ''}">${n}</td>`)}${isConf ? html`<td>${attending.length}</td>` : ''}</tr>
-        ${isOpen ? html`<tr><td></td>${dates.map((d) => html`<td class="c"><a class="btn small ${counts[dates.indexOf(d)] === max && max > 0 ? 'primary' : 'quiet'}" href="${BASE}/admin/t/${t.id}/confirm?date=${d.id}">pick</a></td>`)}</tr>` : ''}</tfoot>
-      </table></div>`
-      : html`<p class="muted">${dates.length ? 'No registrations yet.' : 'No dates yet. Add some in edit.'}</p>`}
+    ${state === 'planning' ? html`<p class="label">.dates</p>${availability}` : ''}
 
     ${bottleReqs.length ? html`<p class="label">.bottles guests want to bring</p>
     <div class="scroll"><table><tbody>${bottleReqs.map(
@@ -314,32 +429,35 @@ export async function tasting(c: Ctx) {
         <form class="inline" method="post" action="${BASE}/admin/r/${r.id}/bottle"><input type="hidden" name="s" value="denied"><button class="btn small ${r.bottle_status === 'denied' ? 'danger' : 'quiet'}" type="submit">decline</button></form>
       </td></tr>`,
     )}</tbody></table></div>
-    <p class="muted small" style="margin-top:8px">The guest gets a short email when you approve or decline.</p>` : ''}
+    <p class="muted small" style="margin-top:8px">The guest gets a short email when you approve or decline.${t.bottle_discount_cents ? ` Approved bottles take ${euros(t.bottle_discount_cents)} off their price.` : ''}</p>` : ''}
 
-    ${regs.length ? html`<p class="label">.guests</p>
-    <div class="scroll"><table>
-      <thead><tr><th>name</th><th>contact</th><th>allergies</th><th>diet</th><th>likes</th><th>note</th></tr></thead>
+    <p class="label">.guests</p>
+    ${regs.length ? html`<div class="scroll"><table>
+      <thead><tr><th>name</th><th>contact</th><th>allergies</th><th>diet</th><th>likes</th><th>note</th>${onList ? html`<th>on the list</th>` : ''}</tr></thead>
       <tbody>${regs.map(
-        (r) => html`<tr${r.status === 'not_selected' ? raw(' class="muted"') : ''}><td>${r.name}${r.untappd ? html`<br><a class="small" href="https://untappd.com/user/${encodeURIComponent(r.untappd)}" target="_blank" rel="noopener" style="color:var(--green)">untappd ↗</a>` : ''}</td>
-        <td class="small"><a href="mailto:${r.email}">${r.email}</a><br><a href="tel:${(r.phone ?? '').replace(/\s/g, '')}">${r.phone}</a></td>
+        (r) => html`<tr${onList && r.status !== 'attending' ? raw(' class="muted"') : ''}><td>${r.name}${r.untappd ? html`<br><a class="small" href="https://untappd.com/user/${encodeURIComponent(r.untappd)}" target="_blank" rel="noopener" style="color:var(--green)">untappd ↗</a>` : ''}</td>
+        <td class="small"><a href="mailto:${r.email}">${r.email}</a>${r.phone ? html`<br><a href="tel:${r.phone.replace(/\s/g, '')}">${r.phone}</a>` : html`<br><span class="muted">not logged in yet</span>`}</td>
         <td class="${r.allergies ? '' : 'muted'}">${r.allergies || '·'}</td><td class="${r.dietary ? '' : 'muted'}">${r.dietary || '·'}</td>
-        <td class="small">${r.beer_prefs || html`<span class="muted">·</span>`}</td><td class="small">${r.note || html`<span class="muted">·</span>`}</td></tr>`,
-      )}</tbody></table></div>` : ''}
+        <td class="small">${r.beer_prefs || html`<span class="muted">·</span>`}</td><td class="small">${r.note || html`<span class="muted">·</span>`}</td>
+        ${onList ? html`<td style="white-space:nowrap"><span class="${r.status === 'attending' ? 'yes' : 'muted'}">${r.status === 'attending' ? 'yes' : 'no'}</span>
+          ${state === 'live' ? html`<form class="inline" method="post" action="${BASE}/admin/r/${r.id}/attend"><input type="hidden" name="action" value="${r.status === 'attending' ? 'remove' : 'add'}">
+          <button class="linkbtn small" type="submit" style="margin-left:8px">${r.status === 'attending' ? 'remove' : 'add and email'}</button></form>` : ''}</td>` : ''}</tr>`,
+      )}</tbody></table></div>` : html`<p class="muted">No registrations yet.</p>`}
 
-    ${t.status === 'open' || t.status === 'confirmed' ? html`<p class="label">.add a guest</p>
+    ${state !== 'archived' ? html`<p class="label">.add a guest</p>
     <form class="form" method="post" action="${BASE}/admin/t/${t.id}/guest">
       <div class="split">
         <label class="field"><span>name</span><input type="text" name="name" required maxlength="100"></label>
         <label class="field"><span>email</span><input type="email" name="email" required maxlength="200"></label>
       </div>
-      <small class="muted small">${isConf ? 'They go straight on the list and get the confirmation email.' : 'They get an email with a link to tick the dates that work.'} They fill in phone, allergies and diet the first time they log in.</small>
-      <div><button class="btn small primary" type="submit">add ${isConf ? 'and confirm' : 'and invite'}</button></div>
+      <small class="muted small">${state === 'live' ? 'They go straight on the list and get the confirmation email.' : state === 'planning' ? 'They get an email with a link to pick dates.' : 'They get an email saying they are on the interest list.'} They add phone, allergies and diet the first time they log in.</small>
+      <div><button class="btn small primary" type="submit">${state === 'live' ? 'add and confirm' : 'add and invite'}</button></div>
     </form>` : ''}
 
     ${regs.length ? html`<p class="label">.email guests</p>
     <form class="form" method="post" action="${BASE}/admin/t/${t.id}/email">
       <label class="field"><span>to</span><select name="to">
-        ${isConf ? html`<option value="attending">everyone on the list (${attending.length})</option>` : ''}
+        ${onList ? html`<option value="attending">everyone on the list (${attending.length})</option>` : ''}
         <option value="all">everyone registered (${regs.length})</option>
       </select></label>
       <label class="field"><span>subject</span><input type="text" name="subject" required maxlength="150" value="${t.title}"></label>
@@ -348,16 +466,14 @@ export async function tasting(c: Ctx) {
     </form>` : ''}
 
     <hr>
-    <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap">
-      ${t.status !== 'cancelled' && t.status !== 'done' ? statusBtn(t, 'cancelled', 'cancel tasting', 'quiet') : ''}
-      ${t.status === 'cancelled' || t.status === 'done' ? statusBtn(t, 'draft', 'back to draft', 'quiet') : ''}
-      <form class="inline" method="post" action="${BASE}/admin/t/${t.id}/delete" onsubmit="return confirm('Delete this tasting and every registration for it?')"><button class="btn small danger" type="submit">delete</button></form>
-    </div>`,
+    <form class="inline" method="post" action="${BASE}/admin/t/${t.id}/delete" onsubmit="return confirm('Delete this tasting and every registration for it?')"><button class="btn small danger" type="submit">delete</button></form>`,
   );
 }
 
-function statusBtn(t: Tasting, s: string, label: string, kind: string) {
-  return html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/status"><input type="hidden" name="status" value="${s}"><button class="btn small ${kind}" type="submit">${label}</button></form>`;
+function statusForm(t: Tasting, s: TastingStatus, label: string, kind: string, notify = false) {
+  return html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/status"${s === 'archived' ? raw(` onsubmit="return confirm('Archive this tasting? Guests no longer see it.')"`) : ''}>
+    <input type="hidden" name="status" value="${s}">${notify ? html`<input type="hidden" name="notify" value="1">` : ''}
+    <button class="btn small ${kind}" type="submit">${label}</button></form>`;
 }
 
 /* ---------- confirm a date ---------- */
@@ -367,10 +483,19 @@ export async function confirmForm(c: Ctx) {
   const t = await getTasting(db, intParam(c));
   if (!t) return notFound(c);
   const dates = await getDates(db, t.id);
-  const d = dates.find((x) => x.id === Number(c.url.searchParams.get('date')));
-  if (!d) return redirect(`/admin/t/${t.id}`);
-  const { regs, has } = await regsFor(db, t.id);
-  const avail = regs.filter((r) => has(r.id, d.id));
+  const { regs, has, hasDay } = await regsFor(db, t.id);
+  const hostDate = dates.find((x) => x.kind === 'host' && x.id === Number(c.url.searchParams.get('date')));
+  const day = c.url.searchParams.get('day') || '';
+  let startsAt = '';
+  let isIn: (r: RegRow) => boolean = () => true;
+  if (hostDate) {
+    startsAt = hostDate.starts_at;
+    isIn = (r) => has(r.id, hostDate.id);
+  } else if (isDay(day)) {
+    startsAt = `${day}T${defaultTime(day)}`;
+    isIn = (r) => hasDay(r.id, day);
+  }
+  const avail = regs.filter(isIn);
   const over = t.capacity && avail.length > t.capacity;
 
   return page(
@@ -378,55 +503,24 @@ export async function confirmForm(c: Ctx) {
     'confirm date',
     html`<div class="narrow">
     <p class="mono small muted"><a href="${BASE}/admin/t/${t.id}" style="text-decoration:none">← ${t.title}</a></p>
-    <h1 class="h2" style="margin-top:24px">${fmtDateTime(d.starts_at)}</h1>
-    <p class="lede">${avail.length} of ${regs.length} can make it.${t.capacity ? ` Max ${t.capacity}.` : ''}</p>
+    <h1 class="h2" style="margin-top:24px">${startsAt ? fmtDateTime(startsAt) : 'set the date'}</h1>
+    <p class="lede">${regs.length ? `${avail.length} of ${regs.length} can make it.` : 'Nobody registered yet. You can add guests after confirming.'}${t.capacity ? ` Max ${t.capacity}.` : ''}</p>
     ${over ? html`<div class="notice warn" style="margin-top:24px">More people than seats. Untick the ones you can't fit.</div>` : ''}
     <form class="form" method="post" action="${BASE}/admin/t/${t.id}/confirm" style="margin-top:32px">
-      <input type="hidden" name="date" value="${d.id}">
-      <fieldset><legend>who's in</legend>
+      <label class="field"><span>date and time</span><input type="datetime-local" name="date_at" required step="900" value="${startsAt}"><small>Weekdays usually ${WEEKDAY_TIME}, weekends ${WEEKEND_TIME} with food.</small></label>
+      ${regs.length ? html`<fieldset><legend>who's in</legend>
       ${regs.map(
-        (r) => html`<label class="check"><input type="checkbox" name="reg" value="${r.id}" ${has(r.id, d.id) ? raw('checked') : ''}> <span>${r.name} ${has(r.id, d.id) ? '' : html`<span class="muted small">(didn't tick this date)</span>`} ${r.bring_bottle ? bottleTag(r) : ''}</span></label>`,
+        (r) => html`<label class="check"><input type="checkbox" name="reg" value="${r.id}" ${isIn(r) ? raw('checked') : ''}> <span>${r.name} ${startsAt && !isIn(r) ? html`<span class="muted small">(didn't pick this date)</span>` : ''} ${r.bring_bottle ? bottleTag(r) : ''}</span></label>`,
       )}
-      </fieldset>
-      <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="https://tikkie.me/pay/…"></label>
+      </fieldset>` : ''}
+      <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="https://tikkie.me/pay/…"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or send the link later by email.' : `${euros(t.price_cents)} per person.`}</small></label>
       ${t.bottle_discount_cents ? html`<label class="field"><span>tikkie link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="https://tikkie.me/pay/…"><small>For guests whose bottle you approved.</small></label>` : ''}
       <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}"></label>
       <label class="field"><span>extra note in the email</span><textarea name="extra" maxlength="2000" placeholder="Optional"></textarea></label>
-      <p class="muted small">Everyone ticked gets a confirmation email with the date, address, Tikkie link and a calendar file. After this they can no longer cancel online.</p>
+      <p class="muted small">Everyone ticked gets a confirmation email with the date, address, Tikkie link and a calendar file. The tasting goes live. Others can still sign up until it is full.</p>
       <div><button class="btn primary" type="submit">confirm and send <span class="arr">↗</span></button></div>
     </form></div>`,
   );
-}
-
-function confirmationMail(t: Tasting, d: TastingDate, r: RegRow, origin: string, extra?: string): Mail {
-  const first = (r.name || '').split(' ')[0];
-  const url = `${origin}${BASE}/t/${t.slug}`;
-  const pay = priceFor(t, r);
-  const tikkie = safeUrl(pay.tikkie);
-  const bottle = r.bring_bottle
-    ? `<p>Your bottle: <b>${esc(r.bottle_text || 'to be decided')}</b>. ${r.bottle_status === 'approved' ? 'Approved, bring it.' : r.bottle_status === 'denied' ? "This time I'll skip it. Thanks for offering." : "I'll confirm it soon."}</p>`
-    : '';
-  const extraHtml = extra ? paragraphs(extra).s : '';
-  return {
-    to: r.email,
-    subject: `You're in: ${t.title}, ${fmtDateTime(d.starts_at)}`,
-    html: emailShell(
-      `<p>Hi ${esc(first)},</p>
-       <p>The date is set. See you at <b>${esc(t.title)}</b>.</p>
-       <table style="margin:20px 0;border-collapse:collapse;font-size:15px">
-        <tr><td style="color:#888;padding:4px 16px 4px 0">when</td><td><b>${esc(fmtDateTime(d.starts_at))}</b></td></tr>
-        ${t.location ? `<tr><td style="color:#888;padding:4px 16px 4px 0">where</td><td>${esc(t.location)}</td></tr>` : ''}
-        ${pay.cents ? `<tr><td style="color:#888;padding:4px 16px 4px 0">price</td><td>${esc(euros(pay.cents))}${pay.discounted ? ' (with your bottle discount)' : ''}</td></tr>` : ''}
-       </table>
-       ${tikkie && pay.cents ? `<p>Please pay before the tasting.</p>${button(tikkie, `Pay ${euros(pay.cents)} with Tikkie`)}` : ''}
-       ${bottle}
-       ${extraHtml}
-       <p>The calendar file is attached. You can also download it from <a href="${esc(url)}">the tasting page</a>.</p>
-       <p style="font-size:14px;color:#666">The date is confirmed, so you can no longer cancel online. If something comes up, reply to this email.</p>`,
-    ),
-    text: `Hi ${first},\n\nThe date is set for ${t.title}: ${fmtDateTime(d.starts_at)}.${t.location ? `\nWhere: ${t.location}` : ''}${pay.cents ? `\nPrice: ${euros(pay.cents)}` : ''}${tikkie ? `\nPay here: ${tikkie}` : ''}${extra ? `\n\n${extra}` : ''}\n\n${url}\n\nReply to this email if something comes up.`,
-    attachments: [icsAttachment(t, d, origin, r)],
-  };
 }
 
 export async function confirm(c: Ctx) {
@@ -434,67 +528,58 @@ export async function confirm(c: Ctx) {
   const t = await getTasting(db, intParam(c));
   if (!t) return notFound(c);
   const f = await c.req.formData();
-  const d = (await getDates(db, t.id)).find((x) => x.id === Number(str(f, 'date')));
-  if (!d) return redirect(`/admin/t/${t.id}`);
+  const at = str(f, 'date_at', 16);
+  if (!isLocalDateTime(at)) return redirect(`/admin/t/${t.id}/confirm`);
   const picked = new Set(strs(f, 'reg').map(Number));
   const tikkie = httpsOrEmpty(str(f, 'tikkie_url', 300)) || null;
   const tikkieDiscount = httpsOrEmpty(str(f, 'tikkie_url_discount', 300)) || t.tikkie_url_discount;
   const location = str(f, 'location', 200) || null;
-  const { regs } = await regsFor(db, t.id);
+  const extra = str(f, 'extra', 2000);
 
+  // Use Bas's own date if it matches, otherwise store the chosen one.
   await db.batch([
-    db.prepare("UPDATE tastings SET status = 'confirmed', confirmed_date_id = ?, tikkie_url = ?, tikkie_url_discount = ?, location = ?, updated_at = datetime('now') WHERE id = ?").bind(d.id, tikkie, tikkieDiscount, location, t.id),
+    db.prepare('UPDATE tastings SET confirmed_date_id = NULL WHERE id = ?').bind(t.id),
+    db.prepare("DELETE FROM tasting_dates WHERE tasting_id = ? AND kind = 'set'").bind(t.id),
+  ]);
+  let d = (await getDates(db, t.id)).find((x) => x.starts_at === at);
+  if (!d) d = (await db.prepare("INSERT INTO tasting_dates (tasting_id, starts_at, kind) VALUES (?, ?, 'set') RETURNING *").bind(t.id, at).first<TastingDate>())!;
+
+  const { regs } = await regsFor(db, t.id);
+  await db.batch([
+    db
+      .prepare("UPDATE tastings SET status = 'live', confirmed_date_id = ?, tikkie_url = ?, tikkie_url_discount = ?, location = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(d.id, tikkie, tikkieDiscount, location, t.id),
     ...regs.map((r) => db.prepare('UPDATE registrations SET status = ? WHERE id = ?').bind(picked.has(r.id) ? 'attending' : 'not_selected', r.id)),
   ]);
-  const t2 = { ...t, status: 'confirmed' as const, confirmed_date_id: d.id, tikkie_url: tikkie, tikkie_url_discount: tikkieDiscount, location };
-  const res = await sendMail(
-    c.env,
-    regs.filter((r) => picked.has(r.id)).map((r) => confirmationMail(t2, d, r, c.url.origin, str(f, 'extra', 2000) || undefined)),
-  );
-  if (str(f, 'extra')) await setSetting(db, `extra_${t.id}`, str(f, 'extra', 2000));
+  if (extra) await setSetting(db, `extra_${t.id}`, extra);
+  const t2: Tasting = { ...t, status: 'live', confirmed_date_id: d.id, tikkie_url: tikkie, tikkie_url_discount: tikkieDiscount, location };
+  const res = await sendMail(c.env, regs.filter((r) => picked.has(r.id)).map((r) => confirmationMail(t2, d!, r, c.url.origin, extra || undefined)));
   return redirect(`/admin/t/${t.id}`, res.ok ? 'confirmed' : 'mailfail');
 }
 
-export async function reopen(c: Ctx) {
-  const db = c.env.DB;
-  const t = await getTasting(db, intParam(c));
-  if (!t) return notFound(c);
-  await db.batch([
-    db.prepare("UPDATE tastings SET status = 'open', confirmed_date_id = NULL, updated_at = datetime('now') WHERE id = ?").bind(t.id),
-    db.prepare("UPDATE registrations SET status = 'interested' WHERE tasting_id = ?").bind(t.id),
-  ]);
-  return redirect(`/admin/t/${t.id}`, 'reopened');
-}
-
 /* ---------- guest actions ---------- */
-
-async function regWithUser(db: D1Database, id: number) {
-  return db
-    .prepare('SELECT r.*, u.name, u.email, u.phone, u.allergies, u.dietary, u.beer_prefs, u.untappd FROM registrations r JOIN users u ON u.id = r.user_id WHERE r.id = ?')
-    .bind(id)
-    .first<RegRow>();
-}
 
 export async function bottle(c: Ctx) {
   const db = c.env.DB;
   const r = await regWithUser(db, intParam(c));
   if (!r || !r.bring_bottle) return redirect('/admin');
   const s = str(await c.req.formData(), 's');
-  if (!['approved', 'denied'].includes(s)) return redirect(`/admin/t/${r.tasting_id}`);
-  if (r.bottle_status === s) return redirect(`/admin/t/${r.tasting_id}`);
+  if (!['approved', 'denied'].includes(s) || r.bottle_status === s) return redirect(`/admin/t/${r.tasting_id}`);
   await db.prepare('UPDATE registrations SET bottle_status = ? WHERE id = ?').bind(s, r.id).run();
   const t = (await getTasting(db, r.tasting_id))!;
   const what = r.bottle_text ? `your ${esc(r.bottle_text)}` : 'a bottle';
+  const first = esc((r.name || '').split(' ')[0]);
+  const discount = s === 'approved' && t.bottle_discount_cents ? ` That takes ${euros(t.bottle_discount_cents)} off your price.` : '';
   const res = await sendMail(c.env, [
     {
       to: r.email,
       subject: s === 'approved' ? `Bring it: your bottle for ${t.title}` : `About your bottle for ${t.title}`,
       html: emailShell(
         s === 'approved'
-          ? `<p>Hi ${esc((r.name || '').split(' ')[0])},</p><p>Yes, bring ${what} to <b>${esc(t.title)}</b>. Looking forward to it.</p>${r.bottle_text ? '' : '<p>Let me know which one when you have decided. Reply to this email.</p>'}`
-          : `<p>Hi ${esc((r.name || '').split(' ')[0])},</p><p>Thanks for offering ${what} for <b>${esc(t.title)}</b>. The line-up is full this time, so leave it in your cellar. Your spot is not affected.</p>`,
+          ? `<p>Hi ${first},</p><p>Yes, bring ${what} to <b>${esc(t.title)}</b>.${discount} Looking forward to it.</p>${r.bottle_text ? '' : '<p>Let me know which one when you have decided. Reply to this email.</p>'}`
+          : `<p>Hi ${first},</p><p>Thanks for offering ${what} for <b>${esc(t.title)}</b>. The line-up is full this time, so leave it in your cellar. Your spot is not affected.</p>`,
       ),
-      text: s === 'approved' ? `Yes, bring ${r.bottle_text || 'a bottle'} to ${t.title}.` : `Thanks for offering ${r.bottle_text || 'a bottle'} for ${t.title}. The line-up is full this time.`,
+      text: s === 'approved' ? `Yes, bring ${r.bottle_text || 'a bottle'} to ${t.title}.${discount}` : `Thanks for offering ${r.bottle_text || 'a bottle'} for ${t.title}. The line-up is full this time.`,
     },
   ]);
   return redirect(`/admin/t/${r.tasting_id}`, res.ok ? 'saved' : 'mailfail');
@@ -505,15 +590,56 @@ export async function attend(c: Ctx) {
   const r = await regWithUser(db, intParam(c));
   if (!r) return redirect('/admin');
   const t = await getTasting(db, r.tasting_id);
-  if (!t || t.status !== 'confirmed') return redirect(`/admin/t/${r.tasting_id}`);
-  const action = str(await c.req.formData(), 'action');
-  if (action === 'remove') {
+  if (!t || t.status !== 'live') return redirect(`/admin/t/${r.tasting_id}`);
+  if (str(await c.req.formData(), 'action') === 'remove') {
     await db.prepare("UPDATE registrations SET status = 'not_selected' WHERE id = ?").bind(r.id).run();
     return redirect(`/admin/t/${t.id}`, 'saved');
   }
   await db.prepare("UPDATE registrations SET status = 'attending' WHERE id = ?").bind(r.id).run();
   const d = (await getDates(db, t.id)).find((x) => x.id === t.confirmed_date_id)!;
-  const res = await sendMail(c.env, [confirmationMail(t, d, { ...r, status: 'attending' }, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined)]);
+  const res = await sendMail(c.env, [confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined)]);
+  return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
+}
+
+export async function addGuest(c: Ctx) {
+  const db = c.env.DB;
+  const t = await getTasting(db, intParam(c));
+  if (!t || t.status === 'archived') return redirect('/admin');
+  const f = await c.req.formData();
+  const name = str(f, 'name', 100);
+  const email = str(f, 'email', 200).toLowerCase();
+  if (!name || !isEmail(email)) return redirect(`/admin/t/${t.id}`);
+  await db.prepare('INSERT INTO users (email, name) VALUES (?, ?) ON CONFLICT(email) DO UPDATE SET name = COALESCE(users.name, excluded.name)').bind(email, name).run();
+  const u = (await getUserByEmail(db, email))!;
+  const status = t.status === 'live' ? 'attending' : 'interested';
+  await db
+    .prepare('INSERT INTO registrations (tasting_id, user_id, status) VALUES (?, ?, ?) ON CONFLICT(tasting_id, user_id) DO UPDATE SET status = excluded.status')
+    .bind(t.id, u.id, status)
+    .run();
+  const reg = await db.prepare('SELECT id FROM registrations WHERE tasting_id = ? AND user_id = ?').bind(t.id, u.id).first<{ id: number }>();
+  const r = (await regWithUser(db, reg!.id))!;
+  const url = `${c.url.origin}${BASE}/t/${t.slug}`;
+  const first = esc(name.split(' ')[0]);
+  let mail: Mail;
+  if (status === 'attending') {
+    const d = (await getDates(db, t.id)).find((x) => x.id === t.confirmed_date_id)!;
+    mail = confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined);
+  } else if (t.status === 'planning') {
+    mail = {
+      to: email,
+      subject: `Pick your dates: ${t.title}`,
+      html: emailShell(`<p>Hi ${first},</p><p>I added you to <b>${esc(t.title)}</b>. Log in with this email address to tick the dates that work and add allergies and diet.</p>${button(url, 'Pick your dates')}`),
+      text: `I added you to ${t.title}. Log in with this email address to tick the dates that work: ${url}`,
+    };
+  } else {
+    mail = {
+      to: email,
+      subject: `You're on the list for ${t.title}`,
+      html: emailShell(`<p>Hi ${first},</p><p>I added you to the interest list for <b>${esc(t.title)}</b>. I email you when you can pick dates.</p>${button(url, 'See the tasting')}`),
+      text: `I added you to the interest list for ${t.title}. I email you when you can pick dates. ${url}`,
+    };
+  }
+  const res = await sendMail(c.env, [mail]);
   return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
 }
 
@@ -548,7 +674,7 @@ export async function feed(c: Ctx) {
   if (!token || c.params[0] !== token) return new Response('Not found', { status: 404 });
   const rows = (
     await db
-      .prepare("SELECT t.*, d.starts_at FROM tastings t JOIN tasting_dates d ON d.id = t.confirmed_date_id WHERE t.status IN ('confirmed','done')")
+      .prepare("SELECT t.*, d.starts_at FROM tastings t JOIN tasting_dates d ON d.id = t.confirmed_date_id WHERE t.status IN ('live','archived')")
       .all<Tasting & { starts_at: string }>()
   ).results;
   const names = (
@@ -575,42 +701,4 @@ export async function feed(c: Ctx) {
 export async function feedReset(c: Ctx) {
   await setSetting(c.env.DB, 'feed_token', randomToken(24));
   return redirect('/admin', 'feedreset');
-}
-
-/* ---------- add a guest by hand ---------- */
-
-export async function addGuest(c: Ctx) {
-  const db = c.env.DB;
-  const t = await getTasting(db, intParam(c));
-  if (!t || !['open', 'confirmed'].includes(t.status)) return redirect('/admin');
-  const f = await c.req.formData();
-  const name = str(f, 'name', 100);
-  const email = str(f, 'email', 200).toLowerCase();
-  if (!name || !isEmail(email)) return redirect(`/admin/t/${t.id}`);
-  await db.prepare('INSERT INTO users (email, name) VALUES (?, ?) ON CONFLICT(email) DO UPDATE SET name = COALESCE(users.name, excluded.name)').bind(email, name).run();
-  const u = (await getUserByEmail(db, email))!;
-  const status = t.status === 'confirmed' ? 'attending' : 'interested';
-  await db
-    .prepare('INSERT INTO registrations (tasting_id, user_id, status) VALUES (?, ?, ?) ON CONFLICT(tasting_id, user_id) DO UPDATE SET status = excluded.status')
-    .bind(t.id, u.id, status)
-    .run();
-  const reg = await db.prepare('SELECT id FROM registrations WHERE tasting_id = ? AND user_id = ?').bind(t.id, u.id).first<{ id: number }>();
-  const r = (await regWithUser(db, reg!.id))!;
-  const url = `${c.url.origin}${BASE}/t/${t.slug}`;
-  let mail: Mail;
-  if (status === 'attending') {
-    const d = (await getDates(db, t.id)).find((x) => x.id === t.confirmed_date_id)!;
-    mail = confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined);
-  } else {
-    mail = {
-      to: email,
-      subject: `You're invited: ${t.title}`,
-      html: emailShell(
-        `<p>Hi ${esc(name.split(' ')[0])},</p><p>I added you to <b>${esc(t.title)}</b>. Log in with this email address to tick the dates that work and fill in allergies and diet.</p>${button(url, 'Open the tasting')}`,
-      ),
-      text: `I added you to ${t.title}. Log in with this email address to tick the dates that work: ${url}`,
-    };
-  }
-  const res = await sendMail(c.env, [mail]);
-  return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
 }

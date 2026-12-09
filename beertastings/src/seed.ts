@@ -12,7 +12,7 @@ interface SeedBottle {
 interface SeedTasting {
   slug: string;
   title: string;
-  status: 'draft' | 'open' | 'confirmed';
+  status: 'concept' | 'planning' | 'live';
   description: string;
   date_hint?: string;
   confirmed_at?: string; // single fixed date, Amsterdam time
@@ -35,7 +35,7 @@ export const SEED: SeedTasting[] = [
   {
     slug: 'paihalas-arctic-wild-ales',
     title: 'Páihálâš: Arctic wild ales',
-    status: 'open',
+    status: 'concept',
     date_hint: 'March to April 2027',
     description:
       'The full 2026 bottle club from Páihálâš. Twelve bottles of barrel-aged wild ale from Finnish Lapland.\n\nSix are in the cellar. Six more arrive in December, picked from their barrels. Register now and I send you the dates once they are set.',
@@ -58,8 +58,8 @@ export const SEED: SeedTasting[] = [
   {
     slug: 'hopfengrund',
     title: 'Hopfengrund_: wild ales from the Kremstal',
-    status: 'confirmed',
-    confirmed_at: '2027-02-27T19:30',
+    status: 'live',
+    confirmed_at: '2027-02-27T14:00',
     capacity: 6,
     description:
       'Two of the Hopfengrund_ collection boxes, edition A and edition C. Five shared bottles, two of each, plus both rare sixth bottles.\n\nThe Rose & Wild 2026 is one of 30 bottles made worldwide.',
@@ -81,7 +81,7 @@ export const SEED: SeedTasting[] = [
   {
     slug: 'bofkont',
     title: 'Bofkont: lambic meets Piedmont',
-    status: 'open',
+    status: 'concept',
     date_hint: 'date to follow',
     description:
       'Bofkont box C, Once Wasn\'t Enough. Nine bottles from their winter release, including the fourth Piedmont vintage and a new Bourbon Rye Kriek.\n\nRegister now and I send you the dates once they are set.',
@@ -104,13 +104,10 @@ export const SEED: SeedTasting[] = [
   {
     slug: 'premium-cellar',
     title: 'Premium cellar tasting',
-    status: 'draft',
+    status: 'concept',
     date_hint: 'April to June 2027',
-    price_cents: 8500,
-    bottle_discount_cents: 2500,
-    capacity: 8,
     description:
-      'Around ten of the rarest bottles in my cellar, opened in one evening. Food and snacks on the table.\n\nBring a rare bottle of your own and, once I approve it, you pay less.',
+      'Around ten of the rarest bottles in my cellar, opened in one sitting. Food and snacks on the table.\n\nBring a rare bottle of your own and, once I approve it, you pay less.',
     bottles: [
       { name: 'Zenne y Frontera, batch 1', brewery: '3 Fonteinen', style: 'lambic, sherry barrels' },
       { name: 'Zenne y Frontera, batch 2', brewery: '3 Fonteinen', style: 'lambic, sherry barrels' },
@@ -129,6 +126,7 @@ let done = false;
 export async function ensureSeed(db: D1Database) {
   if (done) return;
   if (await getSetting(db, 'seeded')) {
+    await seedV2(db);
     done = true;
     return;
   }
@@ -148,7 +146,7 @@ export async function ensureSeed(db: D1Database) {
         .first<{ id: number }>();
       const id = row!.id;
       if (t.confirmed_at) {
-        const d = await db.prepare('INSERT INTO tasting_dates (tasting_id, starts_at) VALUES (?, ?) RETURNING id').bind(id, t.confirmed_at).first<{ id: number }>();
+        const d = await db.prepare("INSERT INTO tasting_dates (tasting_id, starts_at, kind) VALUES (?, ?, 'set') RETURNING id").bind(id, t.confirmed_at).first<{ id: number }>();
         await db.prepare('UPDATE tastings SET confirmed_date_id = ? WHERE id = ?').bind(d!.id, id).run();
       }
       await db.batch(
@@ -161,5 +159,18 @@ export async function ensureSeed(db: D1Database) {
     }
   }
   await setSetting(db, 'seeded', new Date().toISOString());
+  await setSetting(db, 'seed_v2', new Date().toISOString());
   done = true;
+}
+
+/** Fixes from 9 December for a database seeded by the first version. Skips anything Bas has edited. */
+async function seedV2(db: D1Database) {
+  if (await getSetting(db, 'seed_v2')) return;
+  const untouched = 'updated_at IS NULL';
+  await db.batch([
+    db.prepare(`UPDATE tasting_dates SET starts_at = '2027-02-27T14:00', kind = 'set' WHERE id = (SELECT confirmed_date_id FROM tastings WHERE slug = 'hopfengrund' AND ${untouched})`),
+    db.prepare(`UPDATE tastings SET status = 'concept' WHERE slug IN ('paihalas-arctic-wild-ales','bofkont') AND ${untouched}`),
+    db.prepare(`UPDATE tastings SET status = 'concept', price_cents = NULL, bottle_discount_cents = NULL, capacity = NULL WHERE slug = 'premium-cellar' AND ${untouched}`),
+  ]);
+  await setSetting(db, 'seed_v2', new Date().toISOString());
 }

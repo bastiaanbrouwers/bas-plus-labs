@@ -7,6 +7,7 @@ import {
   getBottles,
   getRegistration,
   getAvailability,
+  getFreeDays,
   getUserByEmail,
   deleteUser,
   type Tasting,
@@ -14,10 +15,11 @@ import {
   type Bottle,
   type Registration,
 } from './db';
-import { BASE, randomToken, sha256, isEmail, str, strs, nowLocal, fmtDateTime, euros, base64Utf8 } from './util';
-import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, priceLine, priceFor } from './views';
+import { BASE, randomToken, sha256, isEmail, str, strs, fmtDateTime, euros } from './util';
+import { effectiveStatus, hostDates, spotsLeft, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME } from './state';
+import { confirmationMail, tastingIcs } from './confirm';
+import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, calendar, priceLine, priceFor } from './views';
 import { sendMail, emailShell, button } from './email';
-import { buildIcs } from './ics';
 
 const DAY = 86400000;
 const SESSION_DAYS = 60;
@@ -33,45 +35,46 @@ function needUser(c: Ctx): Response | null {
 
 export async function list(c: Ctx) {
   const db = c.env.DB;
-  const tastings = (await db.prepare("SELECT * FROM tastings WHERE status IN ('open','confirmed','done') ORDER BY id DESC").all<Tasting>()).results;
+  const tastings = (await db.prepare("SELECT * FROM tastings WHERE status IN ('concept','planning','live') ORDER BY id DESC").all<Tasting>()).results;
   const ids = tastings.map((t) => t.id);
   const inList = ids.length ? ids.join(',') : '0';
-  const [dates, bottles, regs] = await Promise.all([
+  const [dates, bottles, regs, counts] = await Promise.all([
     db.prepare(`SELECT * FROM tasting_dates WHERE tasting_id IN (${inList}) ORDER BY starts_at`).all<TastingDate>(),
     db.prepare(`SELECT * FROM bottles WHERE tasting_id IN (${inList}) ORDER BY sort, id`).all<Bottle>(),
     c.user ? db.prepare('SELECT * FROM registrations WHERE user_id = ?').bind(c.user.id).all<Registration>() : Promise.resolve({ results: [] as Registration[] }),
+    db.prepare(`SELECT tasting_id, COUNT(*) AS n FROM registrations WHERE status = 'attending' AND tasting_id IN (${inList}) GROUP BY tasting_id`).all<{ tasting_id: number; n: number }>(),
   ]);
-  const now = nowLocal();
   const datesOf = (id: number) => dates.results.filter((d) => d.tasting_id === id);
-  const startOf = (t: Tasting) => datesOf(t.id).find((d) => d.id === t.confirmed_date_id)?.starts_at;
-  const isPast = (t: Tasting) => t.status === 'done' || (t.status === 'confirmed' && (startOf(t) ?? '9999') < now);
+  const confOf = (t: Tasting) => datesOf(t.id).find((d) => d.id === t.confirmed_date_id) ?? null;
+  const attendingOf = (t: Tasting) => counts.results.find((x) => x.tasting_id === t.id)?.n ?? 0;
+  const order = { live: 0, planning: 1, concept: 2, archived: 3 };
+  const visible = tastings
+    .filter((t) => effectiveStatus(t, confOf(t)) !== 'archived')
+    .sort((a, b) => order[a.status] - order[b.status] || (confOf(a)?.starts_at ?? '').localeCompare(confOf(b)?.starts_at ?? ''));
 
-  const upcoming = tastings.filter((t) => !isPast(t)).sort((a, b) => (startOf(a) ?? datesOf(a.id)[0]?.starts_at ?? '9999').localeCompare(startOf(b) ?? datesOf(b.id)[0]?.starts_at ?? '9999'));
-  const past = tastings.filter(isPast).slice(0, 8);
-
-  const card = (t: Tasting, past: boolean) => {
+  const card = (t: Tasting) => {
     const r = regs.results.find((x) => x.tasting_id === t.id) ?? null;
     const b = bottles.results.filter((x) => x.tasting_id === t.id);
+    const soldOut = t.status === 'live' && spotsLeft(t, attendingOf(t)) === 0;
+    const cta = !r || (t.status === 'live' && r.status !== 'attending' && !soldOut) ? CTA[t.status] : null;
     return html`<article class="card">
       <div class="row">
         <div>
           <h2 class="h3"><a href="${BASE}/t/${t.slug}" style="text-decoration:none">${t.title}</a></h2>
           ${t.brewery_name ? html`<p class="muted">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">${statusTag(t, past)}${regTag(r, t)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${statusTag(t.status, soldOut)}${regTag(r, t.status)}</div>
       </div>
       <div class="meta">
         <span>${whenLine(t, datesOf(t.id))}</span>
-        ${t.price_cents !== null ? html`<span>${priceLine(t)}</span>` : ''}
-        ${t.capacity ? html`<span>max ${t.capacity} people</span>` : ''}
+        <span>${t.price_cents !== null ? priceLine(t) : 'price to follow'}</span>
+        ${t.capacity ? html`<span>${t.status === 'live' ? `${spotsLeft(t, attendingOf(t))} of ${t.capacity} spots left` : `max ${t.capacity} people`}</span>` : ''}
         <span>${bottleCount(b)}</span>
       </div>
       ${t.description ? html`<div class="prose" style="margin-top:16px">${paragraphs(t.description)}</div>` : ''}
       ${breweryBlock(t)}
       <details><summary>the bottles</summary><div>${bottleList(b)}</div></details>
-      ${!past
-        ? html`<div class="actions"><a class="btn ${t.status === 'open' && !r ? 'primary' : ''}" href="${BASE}/t/${t.slug}">${t.status === 'open' && !r ? 'register interest' : 'view'} <span class="arr">↗</span></a></div>`
-        : ''}
+      <div class="actions"><a class="btn ${cta && !soldOut ? 'primary' : ''}" href="${BASE}/t/${t.slug}">${cta && !soldOut ? cta : 'view'} <span class="arr">↗</span></a></div>
     </article>`;
   };
 
@@ -80,13 +83,14 @@ export async function list(c: Ctx) {
     'tastings',
     html`
     <h1 class="h1">beer tastings</h1>
-    <p class="lede">Small tastings at home with bottles from my cellar. Register for the ones you like, tick the dates that work, and I pick the date most people can make.</p>
+    <p class="lede">Small tastings at home with bottles from my cellar. Register for the ones you like, pick the dates that work, and I set the date most people can make.</p>
     <p class="label">.upcoming</p>
-    ${upcoming.length ? html`<div class="cards">${upcoming.map((t) => card(t, false))}</div>` : html`<p class="muted">Nothing planned right now. Check back soon.</p>`}
-    ${past.length ? html`<p class="label">.past</p><div class="cards">${past.map((t) => card(t, true))}</div>` : ''}
+    ${visible.length ? html`<div class="cards">${visible.map(card)}</div>` : html`<p class="muted">Nothing planned right now. Check back soon.</p>`}
   `,
   );
 }
+
+const CTA: Record<string, string> = { concept: 'register interest', planning: 'register', live: 'sign up' };
 
 function bottleCount(b: Bottle[]) {
   const tbc = b.filter((x) => /to be announced|more from|six more/i.test(x.name)).length;
@@ -100,49 +104,71 @@ function bottleCount(b: Bottle[]) {
 export async function tastingPage(c: Ctx) {
   const db = c.env.DB;
   const t = await getTastingBySlug(db, c.params[0]);
-  if (!t || (t.status === 'draft' && !c.isAdmin)) return notFound(c);
-  const [dates, bottles] = await Promise.all([getDates(db, t.id), getBottles(db, t.id)]);
+  if (!t) return notFound(c);
+  const [dates, bottles, att] = await Promise.all([
+    getDates(db, t.id),
+    getBottles(db, t.id),
+    db.prepare("SELECT COUNT(*) AS n FROM registrations WHERE tasting_id = ? AND status = 'attending'").bind(t.id).first<{ n: number }>(),
+  ]);
+  const conf = dates.find((d) => d.id === t.confirmed_date_id) ?? null;
+  const status = effectiveStatus(t, conf);
+  if (status === 'archived' && !c.isAdmin) return notFound(c);
   const r = c.user ? await getRegistration(db, t.id, c.user.id) : null;
-  const avail = new Set(r ? await getAvailability(db, r.id) : []);
-  const conf = dates.find((d) => d.id === t.confirmed_date_id);
-  const past = t.status === 'done' || (!!conf && conf.starts_at < nowLocal());
-
-  let panel;
-  if (t.status === 'draft') {
-    panel = html`<div class="notice warn">Draft. Only you can see this. Open it for registration in admin.</div>`;
-  } else if (t.status === 'cancelled') {
-    panel = html`<div class="box"><p>This tasting is cancelled.</p></div>`;
-  } else if (past) {
-    panel = html`<div class="box"><p class="muted">This one is done${conf ? html` (${fmtDateTime(conf.starts_at)})` : ''}.</p></div>`;
-  } else if (t.status === 'confirmed') {
-    if (r?.status === 'attending' && conf) panel = attendingPanel(t, conf, r);
-    else if (r) panel = html`<div class="box"><p>The date is set for <b>${fmtDateTime(conf!.starts_at)}</b>. You are not on the list for this one.</p><p class="muted small" style="margin-top:8px">Spots open up sometimes. Reply to any tasting email if you want me to ask you.</p></div>`;
-    else panel = html`<div class="box"><p>The date is set for <b>${fmtDateTime(conf!.starts_at)}</b> and registration is closed.</p></div>`;
-  } else if (!c.user) {
-    panel = html`<div class="box"><p>Log in to register. No password. You get a link by email.</p>
+  const left = spotsLeft(t, att?.n ?? 0);
+  const soldOut = status === 'live' && left === 0;
+  const loginCta = (label: string) =>
+    html`<div class="box"><p>Log in to ${label}. No password. You get a link by email.</p>
       <div class="actions" style="margin-top:16px"><a class="btn primary" href="${BASE}/login?next=${encodeURIComponent(`${BASE}/t/${t.slug}`)}">log in or sign up <span class="arr">↗</span></a></div></div>`;
+
+  let label = '';
+  let panel;
+  if (status === 'archived') {
+    label = 'archived';
+    panel = html`<div class="notice">Archived. Only you can see this page.${conf ? html` It took place on ${fmtDateTime(conf.starts_at)}.` : ''}</div>`;
+  } else if (status === 'live') {
+    if (r?.status === 'attending') {
+      label = 'your spot';
+      panel = attendingPanel(t, conf!, r);
+    } else if (soldOut) {
+      label = 'sold out';
+      panel = html`<div class="box"><p>The date is set for <b>${fmtDateTime(conf!.starts_at)}</b> and this tasting is sold out.</p></div>`;
+    } else {
+      label = 'sign up';
+      panel = c.user
+        ? html`<p style="margin-bottom:24px">The date is set for <b>${fmtDateTime(conf!.starts_at)}</b>.${t.capacity ? ` ${left} of ${t.capacity} spots left.` : ''} Sign up and you get the payment link and calendar file right away.</p>${registerForm(t, 'live', dates, r, new Set(), new Set())}`
+        : loginCta('sign up');
+    }
+  } else if (status === 'planning') {
+    label = 'register';
+    if (!c.user) panel = loginCta('register');
+    else {
+      const avail = new Set(r ? await getAvailability(db, r.id) : []);
+      const days = new Set(r ? await getFreeDays(db, r.id) : []);
+      panel = registerForm(t, 'planning', dates, r, avail, days);
+    }
   } else {
-    panel = registerForm(t, dates, r, avail);
+    label = 'register interest';
+    panel = c.user ? registerForm(t, 'concept', dates, r, new Set(), new Set()) : loginCta('register your interest');
   }
 
   return page(
     c,
     t.title,
     html`
-    <p class="mono small muted"><a href="${BASE}" style="text-decoration:none">← all tastings</a></p>
+    <p class="mono small muted"><a href="${c.isAdmin && status === 'archived' ? `${BASE}/admin` : BASE}" style="text-decoration:none">← ${c.isAdmin && status === 'archived' ? 'admin' : 'all tastings'}</a></p>
     <div class="row" style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:24px">
       <h1 class="h1">${t.title}</h1>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:12px">${statusTag(t, past)}${regTag(r, t)}${r ? bottleTag(r) : ''}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:12px">${statusTag(status, soldOut)}${regTag(r, status)}${r ? bottleTag(r) : ''}</div>
     </div>
     ${t.brewery_name ? html`<p class="lede" style="margin-top:8px">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
     <dl class="kv" style="margin-top:40px">
       <dt>when</dt><dd>${whenLine(t, dates)}</dd>
-      ${t.price_cents !== null ? html`<dt>price</dt><dd>${priceLine(t)}</dd>` : ''}
-      ${t.capacity ? html`<dt>seats</dt><dd>max ${t.capacity} people</dd>` : ''}
+      <dt>price</dt><dd>${t.price_cents !== null ? priceLine(t) : html`<span class="muted">to follow</span>`}</dd>
+      ${t.capacity ? html`<dt>seats</dt><dd>${status === 'live' ? `${left} of ${t.capacity} left` : `max ${t.capacity} people`}</dd>` : ''}
       <dt>where</dt><dd>${r?.status === 'attending' && t.location ? t.location : html`<span class="muted">shared with confirmed guests</span>`}</dd>
     </dl>
     ${t.description ? html`<div class="prose" style="margin-top:32px;max-width:720px">${paragraphs(t.description)}</div>` : ''}
-    <p class="label">.${t.status === 'open' ? 'register' : 'your spot'}</p>
+    <p class="label">.${label}</p>
     ${panel}
     ${t.brewery_name || t.brewery_info ? html`<p class="label">.the brewery</p><div class="prose" style="max-width:720px">${paragraphs(t.brewery_info)}</div>
       <p class="small" style="margin-top:16px">
@@ -161,7 +187,7 @@ function attendingPanel(t: Tasting, conf: TastingDate, r: Registration) {
     <dl class="kv">
       <dt>date</dt><dd><b>${fmtDateTime(conf.starts_at)}</b></dd>
       ${t.location ? html`<dt>address</dt><dd>${t.location}</dd>` : ''}
-      ${pay.cents ? html`<dt>pay</dt><dd>${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay with Tikkie ↗</a>` : html` <span class="muted">(payment link follows)</span>`}</dd>` : ''}
+      <dt>pay</dt><dd>${pay.cents ? html`${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay with Tikkie ↗</a>` : html` <span class="muted">(payment link follows)</span>`}` : html`<span class="muted">price and payment link follow</span>`}</dd>
       ${r.bring_bottle ? html`<dt>your bottle</dt><dd>${r.bottle_text || 'to be decided'} ${bottleTag(r)}</dd>` : ''}
     </dl>
     <div class="actions" style="margin-top:24px"><a class="btn primary" href="${BASE}/t/${t.slug}/event.ics">add to calendar <span class="arr">↓</span></a></div>
@@ -169,32 +195,44 @@ function attendingPanel(t: Tasting, conf: TastingDate, r: Registration) {
   </div>`;
 }
 
-function registerForm(t: Tasting, dates: TastingDate[], r: Registration | null, avail: Set<number>) {
-  const now = nowLocal();
-  const future = dates.filter((d) => d.starts_at >= now);
+type Phase = 'concept' | 'planning' | 'live';
+
+function registerForm(t: Tasting, phase: Phase, dates: TastingDate[], r: Registration | null, avail: Set<number>, days: Set<string>) {
+  const host = hostDates(dates);
   const named = !!r?.bottle_text;
-  return html`<form class="form" method="post" action="${BASE}/t/${t.slug}/register">
-    ${future.length
-      ? html`<fieldset>
-      <legend>which dates work for you <span class="req">*</span></legend>
-      ${chips(future, avail)}
+  let dateBlock;
+  if (phase === 'concept') {
+    dateBlock = html`<div class="notice" style="margin:0">Dates aren't set yet${t.date_hint ? html`. Planned for ${t.date_hint}` : ''}. Register your interest and I email you when you can pick dates.</div>`;
+  } else if (phase === 'planning' && host.length) {
+    dateBlock = html`<fieldset>
+      <legend>which of these dates work for you <span class="req">*</span></legend>
+      ${chips(host, avail)}
       <small class="muted small">Tick every date you can make. More dates means a better chance you're in.</small>
-    </fieldset>`
-      : html`<div class="notice" style="margin:0">No dates yet${t.date_hint ? html`, planned for ${t.date_hint}` : ''}. Register your interest now and I email you to pick dates once they are set.</div>`}
+    </fieldset>`;
+  } else if (phase === 'planning') {
+    dateBlock = html`<fieldset>
+      <legend>which days work for you <span class="req">*</span></legend>
+      ${calendar('days', days, addDays(todayLocal(), 1))}
+      <p class="cal-note">Weekdays start around ${WEEKDAY_TIME}. Weekends start around ${WEEKEND_TIME}, with food. Tick every day you can make.</p>
+    </fieldset>`;
+  } else dateBlock = '';
+  const submit = r ? (phase === 'live' ? 'sign up' : 'update my registration') : CTA[phase];
+  return html`<form class="form" method="post" action="${BASE}/t/${t.slug}/register">
+    ${dateBlock}
     <fieldset>
       <label class="check"><input type="checkbox" id="bring" name="bring" value="1" ${r?.bring_bottle ? raw('checked') : ''}> <span>I'd like to bring a bottle to share</span></label>
       <div class="bring-fields">
         <label class="check"><input type="radio" name="bottle_mode" value="tbd" ${!named ? raw('checked') : ''}> <span>Not sure which yet</span></label>
         <label class="check"><input type="radio" id="mode-named" name="bottle_mode" value="named" ${named ? raw('checked') : ''}> <span>This one</span></label>
         <div class="bring-named"><input type="text" name="bottle_text" maxlength="200" value="${r?.bottle_text ?? ''}" placeholder="Brewery, beer, vintage"></div>
-        <small class="muted small">I confirm each bottle so the line-up stays balanced.</small>
+        <small class="muted small">I confirm each bottle so the line-up stays balanced.${t.bottle_discount_cents ? ` An approved bottle takes ${euros(t.bottle_discount_cents)} off your price.` : ''}</small>
       </div>
     </fieldset>
     <label class="field"><span>anything I should know</span><textarea name="note" maxlength="1000" placeholder="Optional">${r?.note ?? ''}</textarea></label>
     <p class="muted small">Allergies, diet and beer preferences come from <a href="${BASE}/profile">your profile</a>.</p>
-    <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap"><button class="btn primary" type="submit">${r ? 'update my registration' : 'register interest'} <span class="arr">↗</span></button></div>
+    <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap"><button class="btn primary" type="submit">${submit} <span class="arr">↗</span></button></div>
   </form>
-  ${r ? html`<form method="post" action="${BASE}/t/${t.slug}/withdraw" style="margin-top:24px"><button class="linkbtn" type="submit">Withdraw from this tasting</button></form>` : ''}`;
+  ${r && phase !== 'live' ? html`<form method="post" action="${BASE}/t/${t.slug}/withdraw" style="margin-top:24px"><button class="linkbtn" type="submit">Withdraw from this tasting</button></form>` : ''}`;
 }
 
 export async function register(c: Ctx) {
@@ -203,58 +241,100 @@ export async function register(c: Ctx) {
   const db = c.env.DB;
   const t = await getTastingBySlug(db, c.params[0]);
   if (!t) return notFound(c);
-  if (t.status !== 'open') return redirect(`/t/${t.slug}`, 'closed');
+  const dates = await getDates(db, t.id);
+  const conf = dates.find((d) => d.id === t.confirmed_date_id) ?? null;
+  const status = effectiveStatus(t, conf);
+  if (status === 'archived') return redirect(`/t/${t.slug}`, 'closed');
   const f = await c.req.formData();
-  const dateIds = new Set((await getDates(db, t.id)).filter((d) => d.starts_at >= nowLocal()).map((d) => d.id));
-  const chosen = [...new Set(strs(f, 'dates').map(Number))].filter((id) => dateIds.has(id));
-  if (!chosen.length && dateIds.size) return errorBack(c, t, 'Tick at least one date.');
+  const existing = await getRegistration(db, t.id, c.user!.id);
+
+  // Dates: only in planning. Bas's dates if he set any, otherwise free days.
+  const host = hostDates(dates);
+  let chosen: number[] = [];
+  let days: string[] = [];
+  if (status === 'planning') {
+    if (host.length) {
+      const ok = new Set(host.map((d) => d.id));
+      chosen = [...new Set(strs(f, 'dates').map(Number))].filter((id) => ok.has(id));
+      if (!chosen.length) return errorBack(c, t, 'Tick at least one date.');
+    } else {
+      const min = addDays(todayLocal(), 1);
+      const max = addDays(todayLocal(), 400);
+      days = [...new Set(strs(f, 'days', 10))].filter((d) => isDay(d) && d >= min && d <= max).slice(0, 120);
+      if (!days.length) return errorBack(c, t, 'Tick at least one day.');
+    }
+  }
 
   const bring = str(f, 'bring') === '1';
   const mode = str(f, 'bottle_mode');
   const bottleText = bring && mode === 'named' ? str(f, 'bottle_text', 200) || null : null;
   if (bring && mode === 'named' && !bottleText) return errorBack(c, t, 'Name the bottle you want to bring, or pick "not sure which yet".');
   const note = str(f, 'note', 1000) || null;
-
-  const existing = await getRegistration(db, t.id, c.user!.id);
   let bottleStatus: string | null = null;
   if (bring) {
     const same = existing && existing.bring_bottle && (existing.bottle_text ?? null) === bottleText;
     bottleStatus = same ? existing!.bottle_status : 'pending';
   }
 
+  // Live: joining takes a spot straight away, if there is one.
+  let joining = false;
+  if (status === 'live' && existing?.status !== 'attending') {
+    const att = await db.prepare("SELECT COUNT(*) AS n FROM registrations WHERE tasting_id = ? AND status = 'attending'").bind(t.id).first<{ n: number }>();
+    if (spotsLeft(t, att?.n ?? 0) === 0) return redirect(`/t/${t.slug}`, 'soldout');
+    joining = true;
+  }
+  const newStatus = joining ? 'attending' : (existing?.status ?? 'interested');
+
   let regId: number;
   if (existing) {
     regId = existing.id;
-    await db.prepare('UPDATE registrations SET bring_bottle = ?, bottle_text = ?, bottle_status = ?, note = ? WHERE id = ?').bind(bring ? 1 : 0, bottleText, bottleStatus, note, regId).run();
+    await db
+      .prepare('UPDATE registrations SET status = ?, bring_bottle = ?, bottle_text = ?, bottle_status = ?, note = ? WHERE id = ?')
+      .bind(newStatus, bring ? 1 : 0, bottleText, bottleStatus, note, regId)
+      .run();
   } else {
     const res = await db
-      .prepare('INSERT INTO registrations (tasting_id, user_id, bring_bottle, bottle_text, bottle_status, note) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
-      .bind(t.id, c.user!.id, bring ? 1 : 0, bottleText, bottleStatus, note)
+      .prepare('INSERT INTO registrations (tasting_id, user_id, status, bring_bottle, bottle_text, bottle_status, note) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+      .bind(t.id, c.user!.id, newStatus, bring ? 1 : 0, bottleText, bottleStatus, note)
       .first<{ id: number }>();
     regId = res!.id;
   }
-  await db.batch([
-    db.prepare('DELETE FROM availability WHERE registration_id = ?').bind(regId),
-    ...chosen.map((d) => db.prepare('INSERT INTO availability (registration_id, date_id) VALUES (?, ?)').bind(regId, d)),
-  ]);
+  if (status === 'planning') {
+    await db.batch([
+      db.prepare('DELETE FROM availability WHERE registration_id = ?').bind(regId),
+      db.prepare('DELETE FROM free_days WHERE registration_id = ?').bind(regId),
+      ...chosen.map((d) => db.prepare('INSERT INTO availability (registration_id, date_id) VALUES (?, ?)').bind(regId, d)),
+      ...days.map((d) => db.prepare('INSERT INTO free_days (registration_id, day) VALUES (?, ?)').bind(regId, d)),
+    ]);
+  }
 
-  if (!existing && c.env.ADMIN_EMAIL && !isAdminEmail(c.env, c.user!.email)) {
-    const u = c.user!;
+  const u = c.user!;
+  if (joining && conf) {
+    c.exec.waitUntil(
+      sendMail(c.env, [
+        confirmationMail(t, conf, { email: u.email, name: u.name, bring_bottle: bring ? 1 : 0, bottle_text: bottleText, bottle_status: bottleStatus as Registration['bottle_status'] }, c.url.origin),
+      ]),
+    );
+  }
+  if ((!existing || joining) && c.env.ADMIN_EMAIL && !isAdminEmail(c.env, u.email)) {
     const adminUrl = `${c.url.origin}${BASE}/admin/t/${t.id}`;
+    const what = joining ? 'signed up for' : status === 'concept' ? 'is interested in' : 'registered for';
+    const dateInfo = status === 'planning' ? ` ${chosen.length || days.length} ${(chosen.length || days.length) === 1 ? 'date' : 'dates'} ticked.` : '';
     c.exec.waitUntil(
       sendMail(c.env, [
         {
           to: c.env.ADMIN_EMAIL.split(',')[0].trim(),
-          subject: `New registration: ${u.name} for ${t.title}`,
+          subject: `${u.name} ${what} ${t.title}`,
           html: emailShell(
-            `<p><b>${esc(u.name)}</b> registered for <b>${esc(t.title)}</b>.</p><p>${chosen.length} ${chosen.length === 1 ? 'date' : 'dates'} ticked.${bring ? ` Wants to bring a bottle: ${esc(bottleText || 'not sure yet')}.` : ''}</p>${button(adminUrl, 'Open in admin')}`,
+            `<p><b>${esc(u.name)}</b> ${what} <b>${esc(t.title)}</b>.</p><p>${dateInfo}${bring ? ` Wants to bring a bottle: ${esc(bottleText || 'not sure yet')}.` : ''}</p>${button(adminUrl, 'Open in admin')}`,
           ),
-          text: `${u.name} registered for ${t.title}. ${adminUrl}`,
+          text: `${u.name} ${what} ${t.title}. ${adminUrl}`,
         },
       ]),
     );
   }
-  return redirect(`/t/${t.slug}`, existing ? 'updated' : 'registered');
+  const flash = joining ? 'joined' : existing ? 'updated' : status === 'concept' ? 'interested' : 'registered';
+  return redirect(`/t/${t.slug}`, flash);
 }
 
 async function errorBack(c: Ctx, t: Tasting, msg: string) {
@@ -274,29 +354,13 @@ export async function withdraw(c: Ctx) {
   if (!t) return notFound(c);
   const r = await getRegistration(db, t.id, c.user!.id);
   if (!r) return redirect(`/t/${t.slug}`);
-  if (t.status !== 'open') return redirect(`/t/${t.slug}`, 'locked');
-  await db.batch([db.prepare('DELETE FROM availability WHERE registration_id = ?').bind(r.id), db.prepare('DELETE FROM registrations WHERE id = ?').bind(r.id)]);
-  return redirect(`/t/${t.slug}`, 'withdrawn');
-}
-
-export function tastingIcs(t: Tasting, conf: TastingDate, origin: string, r?: Registration | null) {
-  const lines = [`Beer tasting hosted by Bas Brouwers.`];
-  if (t.brewery_name) lines.push(`Brewery: ${t.brewery_name}`);
-  const pay = priceFor(t, r ?? null);
-  if (pay.cents) lines.push(`Price: ${euros(pay.cents)}${safeUrl(pay.tikkie) ? `. Pay here: ${pay.tikkie}` : ''}`);
-  if (r?.bring_bottle) lines.push(`Your bottle: ${r.bottle_text || 'to be decided'}`);
-  lines.push(`${origin}${BASE}/t/${t.slug}`);
-  return buildIcs([
-    {
-      uid: `tasting-${t.id}@bas.plus`,
-      start: conf.starts_at,
-      durationMin: t.duration_min || 180,
-      summary: `Beer tasting: ${t.title}`,
-      location: t.location,
-      description: lines.join('\n'),
-      url: `${origin}${BASE}/t/${t.slug}`,
-    },
+  if (r.status === 'attending' || t.status === 'live' || t.status === 'archived') return redirect(`/t/${t.slug}`, 'locked');
+  await db.batch([
+    db.prepare('DELETE FROM availability WHERE registration_id = ?').bind(r.id),
+    db.prepare('DELETE FROM free_days WHERE registration_id = ?').bind(r.id),
+    db.prepare('DELETE FROM registrations WHERE id = ?').bind(r.id),
   ]);
+  return redirect(`/t/${t.slug}`, 'withdrawn');
 }
 
 export async function eventIcs(c: Ctx) {
@@ -304,20 +368,14 @@ export async function eventIcs(c: Ctx) {
   if (no) return no;
   const db = c.env.DB;
   const t = await getTastingBySlug(db, c.params[0]);
-  if (!t || t.status !== 'confirmed' || !t.confirmed_date_id) return notFound(c);
+  if (!t || !t.confirmed_date_id || !['live', 'archived'].includes(t.status)) return notFound(c);
   const r = await getRegistration(db, t.id, c.user!.id);
   if (r?.status !== 'attending' && !c.isAdmin) return notFound(c);
   const conf = (await getDates(db, t.id)).find((d) => d.id === t.confirmed_date_id)!;
-  return new Response(tastingIcs(t, conf, c.url.origin, r), {
+  return new Response(tastingIcs(t, conf, c.url.origin, r ? { ...r, email: c.user!.email, name: c.user!.name } : null), {
     headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${t.slug}.ics"`, 'Cache-Control': 'no-store' },
   });
 }
-
-export const icsAttachment = (t: Tasting, conf: TastingDate, origin: string, r?: Registration | null) => ({
-  filename: `${t.slug}.ics`,
-  content: base64Utf8(tastingIcs(t, conf, origin, r)),
-  content_type: 'text/calendar',
-});
 
 /* ---------- login ---------- */
 
