@@ -4,7 +4,7 @@ Small projects around bas.plus. One folder per project, each its own Cloudflare 
 
 ## rules
 
-- Each folder has its own `wrangler.jsonc` with worker name `labs-<name>`.
+- Each folder has its own `wrangler.jsonc`. The `name` there must match the Worker's project name in the Cloudflare dashboard, or the build fails. New projects use `labs-<name>`. `beertastings` is the exception: its Worker is called `bas-plus-labs`.
 - Default home is a subdomain: `<name>.bas.plus`, added as a custom domain on the Worker.
 - A project can live on a path of bas.plus instead, like `bas.plus/beertastings`. It then uses a Worker route (`"routes": [{ "pattern": "bas.plus/<name>*", "zone_name": "bas.plus" }]`) and serves everything under `/<name>`. Add the path to the reserved slugs of the main site's tailored pages.
 - Never change the `bas-plus` Worker, its domain, the root DNS records or the Hover email records (MX and mail TXT) from here.

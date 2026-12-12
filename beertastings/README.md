@@ -48,7 +48,7 @@ Bas (admin, the address in ADMIN_EMAIL)
 
 ## settings
 
-Set these in Cloudflare: Workers & Pages, labs-beertastings, Settings, Variables and secrets.
+Set these in Cloudflare: Workers & Pages, bas-plus-labs, Settings, Variables and secrets. The Worker name in `wrangler.jsonc` must stay `bas-plus-labs` to match the dashboard.
 
 | name | type | value |
 | --- | --- | --- |

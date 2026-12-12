@@ -1,7 +1,7 @@
 {
   // Beer tastings: registration, date polling and admin, served at bas.plus/beertastings.
   // Runs on a route so it sits on the main domain without touching the bas-plus Worker.
-  "name": "labs-beertastings",
+  "name": "bas-plus-labs",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
