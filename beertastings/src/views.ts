@@ -21,6 +21,7 @@ const FLASH: Record<string, [string, string?]> = {
   withdrawn: ['You are off the list for this one.'],
   deleted: ['Your profile and registrations are deleted.'],
   expired: ['That link has expired or was already used. Ask for a new one.', 'warn'],
+  googlefail: ['Signing in with Google didn\'t work. Try again, or use your email.', 'warn'],
   locked: ['This tasting is confirmed, so you can no longer cancel. Reply to the confirmation email if something comes up.', 'warn'],
   closed: ['Registration for this tasting is closed.', 'warn'],
   status: ['Status changed.'],
@@ -49,7 +50,7 @@ export function layout(c: PageCtx, title: string, body: Safe, flash?: string | n
   <a class="name" href="/">bas brouwers</a>
   <nav aria-label="Beer tastings">
     <a href="${BASE}" class="${c.path === '/' ? 'on' : ''}">tastings</a>
-    ${c.user ? html`<a href="${BASE}/profile" class="${on('/profile')}">profile</a>` : html`<a href="${BASE}/login" class="green">log in</a>`}
+    ${c.user ? html`<a href="${BASE}/profile" class="navme ${on('/profile')}">${avatar(c.user, 24)}<span>profile</span></a>` : html`<a href="${BASE}/login" class="green">log in</a>`}
     ${c.isAdmin ? html`<a href="${BASE}/admin" class="${on('/admin')}">admin</a>` : ''}
   </nav>
 </div></header>
@@ -116,6 +117,20 @@ export function priceFor(t: Tasting, r: Pick<Registration, 'bring_bottle' | 'bot
 }
 
 export const PLACEHOLDER = `${BASE}/images/placeholder.jpg`;
+
+export function avatarSrc(u: Pick<User, 'avatar_id' | 'avatar_url'>): string | null {
+  if (u.avatar_id) return `${BASE}/img/${u.avatar_id}`;
+  return safeUrl(u.avatar_url) || null;
+}
+
+/** Round profile picture, or initials when there is none. */
+export function avatar(u: Pick<User, 'avatar_id' | 'avatar_url' | 'name' | 'email'>, size = 32) {
+  const src = avatarSrc(u);
+  const initials = (u.name || u.email || '?').split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  return src
+    ? html`<img class="avatar" src="${src}" alt="" width="${size}" height="${size}" style="width:${size}px;height:${size}px" referrerpolicy="no-referrer">`
+    : html`<span class="avatar" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.4)}px">${initials}</span>`;
+}
 
 /** Uploaded photo, else the static one, else the placeholder. Site-relative. */
 export function imageUrl(t: Pick<Tasting, 'image_id' | 'image_path'>) {

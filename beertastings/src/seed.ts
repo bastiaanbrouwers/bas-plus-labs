@@ -75,13 +75,13 @@ export const SEED: SeedTasting[] = [
     brewery_untappd: 'https://untappd.com/Hopfengrund_',
     image_path: '/beertastings/images/hopfengrund.jpg',
     bottles: [
-      { name: 'Dirndl & Wild 2025', brewery: H, style: 'wild ale with Austrian heritage fruit' },
+      { name: 'Dirndl & Wild 2025', brewery: H, style: 'wild ale with Austrian heritage fruit', untappd_url: 'https://untappd.com/b/hopfengrund-dirndl-and-wild-2025/7727340' },
       { name: 'Isabella & Wild 2024', brewery: H, style: 'wild ale with Isabella grapes' },
-      { name: 'Marille & Wild 2025, late release', brewery: H, style: 'wild ale with Wachau apricots, an extra year on the lees' },
-      { name: 'Hop & Wild 2025', brewery: H, style: 'wild ale with fresh Aurora hops' },
+      { name: 'Marille & Wild 2025, late release', brewery: H, style: 'wild ale with Wachau apricots, an extra year on the lees', untappd_url: 'https://untappd.com/b/hopfengrund-marille-and-wild-2025-late-release/7666353' },
+      { name: 'Hop & Wild 2025', brewery: H, style: 'wild ale with fresh Aurora hops', untappd_url: 'https://untappd.com/b/hopfengrund-hop-and-wild-2025/6961506' },
       { name: 'Elderflower & Wild 2025', brewery: H, style: 'wild ale with elderflower' },
       { name: 'Rose & Wild 2026', brewery: H, style: 'edition A, Rose de Resht petals, 30 bottles made' },
-      { name: 'Verbena & Wild 2025', brewery: H, style: 'edition C, verbena' },
+      { name: 'Verbena & Wild 2025', brewery: H, style: 'edition C, verbena', untappd_url: 'https://untappd.com/b/hopfengrund-verbena-and-wild-2025/7727341' },
     ],
   },
   {
@@ -98,12 +98,12 @@ export const SEED: SeedTasting[] = [
     image_path: '/beertastings/images/bofkont.jpg',
     bottles: [
       { name: 'Nebbiolo 2024, white label', brewery: B, style: 'grape lambic' },
-      { name: 'Barbera 2024, white label', brewery: B, style: 'grape lambic' },
+      { name: 'Barbera 2024, white label', brewery: B, style: 'grape lambic', untappd_url: 'https://untappd.com/b/bofkont-barbera-2024-white-label/7719069' },
       { name: 'Nebbiolo, blue label', brewery: B, style: 'grape lambic' },
       { name: 'Barbera, blue label', brewery: B, style: 'grape lambic' },
       { name: 'Olasz Rizling 2024', brewery: B, style: 'grape lambic' },
       { name: 'Bourbon Rye Kriek 2023', brewery: B },
-      { name: 'Carlina 2024', brewery: B },
+      { name: 'Carlina 2024', brewery: B, untappd_url: 'https://untappd.com/b/bofkont-carlina-2024/7719058' },
       { name: 'Geen Kriek wel Barrique 2024', brewery: B },
       { name: "Once Wasn't Enough 2024, Dr. No 2019 edition", brewery: B },
     ],
@@ -114,10 +114,11 @@ export const SEED: SeedTasting[] = [
     status: 'concept',
     date_hint: 'April to June 2027',
     description: MYSTERY_DESCRIPTION,
+    image_path: '/beertastings/images/cellar-highlights.jpg',
     bottles: [
-      { name: 'Zenne y Frontera, batch 1', brewery: '3 Fonteinen', style: 'lambic, sherry barrels' },
-      { name: 'Zenne y Frontera, batch 2', brewery: '3 Fonteinen', style: 'lambic, sherry barrels' },
-      { name: 'Sensei 1', brewery: 'Bokke x Mikkeller Baghaven' },
+      { name: 'Zenne y Frontera, batch 1', brewery: '3 Fonteinen', style: 'lambic, sherry barrels', untappd_url: 'https://untappd.com/b/brouwerij-3-fonteinen-3-fonteinen-zenne-y-frontera-batch-1/1220676' },
+      { name: 'Zenne y Frontera, batch 2', brewery: '3 Fonteinen', style: 'lambic, sherry barrels', untappd_url: 'https://untappd.com/b/brouwerij-3-fonteinen-3-fonteinen-zenne-y-frontera-solera-batch-2/2271599' },
+      { name: 'Sensei 1', brewery: 'Bokke x Mikkeller Baghaven', untappd_url: 'https://untappd.com/b/mikkeller-baghaven-sensei/3208945' },
       { name: 'Sensei 2', brewery: 'Bokke x Insight Cellars' },
       { name: 'Bottle to be announced', brewery: 'Floodland' },
       { name: 'Bottle to be announced', brewery: 'Hill Farmstead' },
@@ -168,6 +169,7 @@ async function insertTasting(db: D1Database, t: SeedTasting) {
 export async function ensureSeed(db: D1Database) {
   if (done) return;
   if (await getSetting(db, 'seed_v3')) {
+    await seedV4(db);
     done = true;
     return;
   }
@@ -186,5 +188,30 @@ export async function ensureSeed(db: D1Database) {
     }
   }
   await setSetting(db, 'seed_v3', new Date().toISOString());
+  await seedV4(db);
   done = true;
+}
+
+/**
+ * Fills in photos and exact Untappd links on tastings that are already in the database.
+ * Only touches empty fields, so anything Bas set in admin stays.
+ */
+async function seedV4(db: D1Database) {
+  if (await getSetting(db, 'seed_v4')) return;
+  const stmts: D1PreparedStatement[] = [];
+  for (const t of SEED) {
+    if (t.image_path) {
+      stmts.push(db.prepare('UPDATE tastings SET image_path = ? WHERE slug = ? AND image_id IS NULL AND image_path IS NULL').bind(t.image_path, t.slug));
+    }
+    for (const b of t.bottles) {
+      if (!b.untappd_url) continue;
+      stmts.push(
+        db
+          .prepare('UPDATE bottles SET untappd_url = ? WHERE untappd_url IS NULL AND name = ? AND tasting_id = (SELECT id FROM tastings WHERE slug = ?)')
+          .bind(b.untappd_url, b.name, t.slug),
+      );
+    }
+  }
+  await db.batch(stmts);
+  await setSetting(db, 'seed_v4', new Date().toISOString());
 }

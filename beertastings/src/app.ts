@@ -10,6 +10,9 @@ export interface Env {
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
   REPLY_TO?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_TOKEN_URL?: string; // only honoured with DEV=1, for local tests
   DEV?: string;
 }
 

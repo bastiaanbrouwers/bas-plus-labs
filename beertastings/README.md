@@ -56,8 +56,20 @@ Set these in Cloudflare: Workers & Pages, bas-plus-labs, Settings, Variables and
 | RESEND_API_KEY | secret | From resend.com, sending access only. |
 | MAIL_FROM | text, optional | Defaults to `Bas Brouwers <tastings@bas.plus>`. |
 | REPLY_TO | text, optional | Where replies go. Defaults to ADMIN_EMAIL. |
+| GOOGLE_CLIENT_ID | text, optional | Turns on "continue with Google". From Google Cloud, see below. |
+| GOOGLE_CLIENT_SECRET | secret, optional | Goes with the client id. |
 
 `keep_vars` in `wrangler.jsonc` stops deploys from wiping them.
+
+## google sign-in
+
+Optional. With both Google settings in place, the login page shows "continue with Google". New guests get their name and picture from Google. They still add their phone number and tick consent once.
+
+1. console.cloud.google.com, new project.
+2. Google Auth Platform (OAuth consent screen): External, app name, your email as support and developer contact. Scopes: openid, email, profile only.
+3. Clients, create client, Web application. Authorised redirect URI: `https://bas.plus/beertastings/auth/google/callback`.
+4. Copy the client id and secret into the Worker settings above.
+5. Audience: publish the app (In production). With only these basic scopes Google doesn't require verification. Until published, only listed test users can sign in.
 
 ## local
 
@@ -67,4 +79,4 @@ printf 'DEV=1\nADMIN_EMAIL=you@example.com\n' > .dev.vars
 npm run dev
 ```
 
-Open http://localhost:8787/beertastings. With DEV=1 and no Resend key, emails land in http://localhost:8787/beertastings/dev/outbox, login links included.
+Open http://localhost:8787/beertastings. To test Google sign-in locally, run a stand-in token server and set GOOGLE_TOKEN_URL in .dev.vars. It's ignored unless DEV=1. With DEV=1 and no Resend key, emails land in http://localhost:8787/beertastings/dev/outbox, login links included.

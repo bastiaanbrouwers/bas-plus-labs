@@ -15,11 +15,12 @@ import {
   type TastingDate,
   type Bottle,
   type Registration,
+  type User,
 } from './db';
 import { BASE, randomToken, sha256, isEmail, str, strs, fmtDateTime, euros } from './util';
 import { effectiveStatus, hostDates, spotsLeft, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { confirmationMail, tastingIcs } from './confirm';
-import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, calendar, priceLine, priceFor, imageUrl } from './views';
+import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, calendar, priceLine, priceFor, imageUrl, avatar } from './views';
 import { sendMail, emailShell, button } from './email';
 
 const DAY = 86400000;
@@ -392,8 +393,9 @@ export function loginForm(c: Ctx) {
     'log in',
     html`<div class="narrow">
     <h1 class="h2">log in or sign up</h1>
-    <p class="lede">No password. Enter your email and I send you a link.</p>
-    ${!sent ? html`<form class="form" method="post" action="${BASE}/login" style="margin-top:40px">
+    <p class="lede">No password. ${googleOn(c) ? 'Continue with Google, or enter your email and I send you a link.' : 'Enter your email and I send you a link.'}</p>
+    ${!sent && googleOn(c) ? html`<div style="margin-top:40px"><a class="btn google" href="${BASE}/auth/google${next ? `?next=${encodeURIComponent(next)}` : ''}">${GOOGLE_G} continue with Google</a></div><div class="or">or</div>` : ''}
+    ${!sent ? html`<form class="form" method="post" action="${BASE}/login" style="margin-top:${googleOn(c) ? '0' : '40px'}">
       <input type="hidden" name="next" value="${next}">
       <label class="field"><span>email</span><input type="email" name="email" required autocomplete="email" autofocus></label>
       <div><button class="btn primary" type="submit">send me a link <span class="arr">↗</span></button></div>
@@ -467,20 +469,95 @@ export async function authVerify(c: Ctx) {
     .first<{ email: string; next: string | null }>();
   if (!row) return redirect('/login', 'expired');
 
-  let user = await getUserByEmail(db, row.email);
-  if (!user) {
-    await db.prepare('INSERT INTO users (email) VALUES (?) ON CONFLICT(email) DO NOTHING').bind(row.email).run();
-    user = await getUserByEmail(db, row.email);
-  }
-  const session = randomToken();
-  await db.prepare('INSERT INTO sessions (hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(session), user!.id, Date.now() + SESSION_DAYS * DAY).run();
-  c.exec.waitUntil(db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run());
-
-  const cookie = `${SESSION_COOKIE}=${session}; Path=${BASE}; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
-  const next = validNext(row.next);
-  if (!user!.name) return redirect(`/profile${next ? `?next=${encodeURIComponent(next)}` : ''}`, undefined, { 'Set-Cookie': cookie });
-  return redirect(stripBase(next ?? BASE), undefined, { 'Set-Cookie': cookie });
+  await db.prepare('INSERT INTO users (email) VALUES (?) ON CONFLICT(email) DO NOTHING').bind(row.email).run();
+  return startSession(c, (await getUserByEmail(db, row.email))!, validNext(row.next));
 }
+
+/** Logs the user in and sends them on: to their profile first if it's not complete. */
+async function startSession(c: Ctx, user: User, next: string | null, extraCookies: string[] = []) {
+  const db = c.env.DB;
+  const session = randomToken();
+  await db.prepare('INSERT INTO sessions (hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(session), user.id, Date.now() + SESSION_DAYS * DAY).run();
+  c.exec.waitUntil(db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run());
+  const headers = new Headers();
+  headers.append('Set-Cookie', `${SESSION_COOKIE}=${session}; Path=${BASE}; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`);
+  for (const ck of extraCookies) headers.append('Set-Cookie', ck);
+  const incomplete = !user.name || !user.phone || !user.consent_at;
+  headers.set('Location', BASE + (incomplete ? `/profile${next ? `?next=${encodeURIComponent(next)}` : ''}` : stripBase(next ?? BASE)));
+  return new Response(null, { status: 303, headers });
+}
+
+/* ---------- Google sign-in (on when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set) ---------- */
+
+const OAUTH_COOKIE = 'bt_oauth';
+const googleOn = (c: Ctx) => !!(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET);
+const googleRedirect = (c: Ctx) => `${c.url.origin}${BASE}/auth/google/callback`;
+
+export function googleStart(c: Ctx) {
+  if (!googleOn(c)) return redirect('/login');
+  const state = randomToken(18);
+  const next = validNext(c.url.searchParams.get('next')) ?? '';
+  const q = new URLSearchParams({
+    client_id: c.env.GOOGLE_CLIENT_ID!,
+    redirect_uri: googleRedirect(c),
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    prompt: 'select_account',
+  });
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: `https://accounts.google.com/o/oauth2/v2/auth?${q}`,
+      'Set-Cookie': `${OAUTH_COOKIE}=${state}.${encodeURIComponent(next)}; Path=${BASE}/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+    },
+  });
+}
+
+export async function googleCallback(c: Ctx) {
+  if (!googleOn(c)) return redirect('/login');
+  const clear = `${OAUTH_COOKIE}=; Path=${BASE}/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  const m = (c.req.headers.get('Cookie') || '').match(new RegExp(`(?:^|;\\s*)${OAUTH_COOKIE}=([^;]+)`));
+  const [state, nextEnc] = (m?.[1] ?? '').split('.');
+  const code = c.url.searchParams.get('code');
+  if (!state || state !== c.url.searchParams.get('state') || !code) return redirect('/login', 'googlefail', { 'Set-Cookie': clear });
+
+  // The token comes straight from Google over HTTPS with our secret, so its contents can be trusted as is.
+  const tokenUrl = c.env.DEV === '1' && c.env.GOOGLE_TOKEN_URL ? c.env.GOOGLE_TOKEN_URL : 'https://oauth2.googleapis.com/token';
+  const res = await fetch(tokenUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code, client_id: c.env.GOOGLE_CLIENT_ID!, client_secret: c.env.GOOGLE_CLIENT_SECRET!, redirect_uri: googleRedirect(c), grant_type: 'authorization_code' }),
+  });
+  if (!res.ok) {
+    console.error('google token', res.status, await res.text());
+    return redirect('/login', 'googlefail', { 'Set-Cookie': clear });
+  }
+  const { id_token } = (await res.json()) as { id_token?: string };
+  let claims: { email?: string; email_verified?: boolean; name?: string; picture?: string; aud?: string; iss?: string; exp?: number } = {};
+  try {
+    const part = (id_token ?? '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part), (ch) => ch.charCodeAt(0))));
+  } catch {
+    return redirect('/login', 'googlefail', { 'Set-Cookie': clear });
+  }
+  const okIss = claims.iss === 'https://accounts.google.com' || claims.iss === 'accounts.google.com';
+  if (!claims.email || !claims.email_verified || claims.aud !== c.env.GOOGLE_CLIENT_ID || !okIss || (claims.exp ?? 0) * 1000 < Date.now())
+    return redirect('/login', 'googlefail', { 'Set-Cookie': clear });
+
+  const db = c.env.DB;
+  const email = claims.email.toLowerCase();
+  const picture = safeUrl(claims.picture) || null;
+  await db.prepare('INSERT INTO users (email) VALUES (?) ON CONFLICT(email) DO NOTHING').bind(email).run();
+  // Fill in what's empty. Anything the guest set themselves stays.
+  await db
+    .prepare('UPDATE users SET name = COALESCE(name, ?), avatar_url = CASE WHEN avatar_id IS NULL THEN COALESCE(?, avatar_url) ELSE avatar_url END WHERE email = ?')
+    .bind(claims.name?.slice(0, 100) || null, picture, email)
+    .run();
+  return startSession(c, (await getUserByEmail(db, email))!, validNext(decodeURIComponent(nextEnc ?? '')), [clear]);
+}
+
+const GOOGLE_G = raw('<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>');
 
 export async function logout(c: Ctx) {
   const m = (c.req.headers.get('Cookie') || '').match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
@@ -503,8 +580,13 @@ export function profileForm(c: Ctx, error?: string) {
     <h1 class="h2">${welcome ? 'welcome' : 'your profile'}</h1>
     <p class="lede">${welcome ? 'Tell me who you are. You only do this once.' : 'Update your details any time.'}</p>
     ${error ? html`<div class="notice err" style="margin-top:32px">${error}</div>` : ''}
-    <form class="form" method="post" action="${BASE}/profile" style="margin-top:40px">
+    <form class="form" method="post" enctype="multipart/form-data" action="${BASE}/profile" style="margin-top:40px">
       <input type="hidden" name="next" value="${next}">
+      <div class="who">
+        <span id="av-wrap">${avatar(u, 72)}</span>
+        <label class="field" style="flex:1"><span>profile picture</span><input type="file" name="avatar" id="av-input" accept="image/jpeg,image/png,image/webp"></label>
+      </div>
+      ${u.avatar_id || u.avatar_url ? html`<label class="check"><input type="checkbox" name="remove_avatar" value="1"> <span class="small">Remove my picture</span></label>` : ''}
       <label class="field"><span>name <span class="req">*</span></span><input type="text" name="name" required maxlength="100" autocomplete="name" value="${u.name ?? ''}"></label>
       <label class="field"><span>email</span><input type="email" value="${u.email}" disabled><small>This is how you log in.</small></label>
       <label class="field"><span>phone <span class="req">*</span></span><input type="tel" name="phone" required maxlength="30" autocomplete="tel" value="${u.phone ?? ''}"></label>
@@ -516,6 +598,20 @@ export function profileForm(c: Ctx, error?: string) {
       <label class="check"><input type="checkbox" name="consent" value="1" required ${u.consent_at ? raw('checked') : ''}> <span class="small">I'm fine with Bas storing these details, including allergies and diet, to organise tastings. I can delete them any time below. <span class="req">*</span></span></label>
       <div><button class="btn primary" type="submit">save <span class="arr">↗</span></button></div>
     </form>
+    <script>
+      // Crop to a square and shrink to 400 pixels before upload.
+      document.getElementById('av-input').addEventListener('change', async (e) => {
+        const input = e.target, file = input.files && input.files[0];
+        if (!file) return;
+        const bmp = await createImageBitmap(file);
+        const side = Math.min(bmp.width, bmp.height), out = Math.min(400, side);
+        const cv = document.createElement('canvas'); cv.width = cv.height = out;
+        cv.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, out, out);
+        const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+        const dt = new DataTransfer(); dt.items.add(new File([blob], 'avatar.jpg', { type: 'image/jpeg' })); input.files = dt.files;
+        document.getElementById('av-wrap').innerHTML = '<img class="avatar" alt="" style="width:72px;height:72px" src="' + URL.createObjectURL(blob) + '">';
+      });
+    </script>
     ${!welcome
       ? html`<hr>
       <div class="stack">
@@ -548,6 +644,14 @@ export async function profileSave(c: Ctx) {
   )
     .bind(name, phone, str(f, 'allergies', 300) || null, str(f, 'dietary', 300) || null, str(f, 'beer_prefs', 1000) || null, untappd || null, c.user!.id)
     .run();
+  const file = f.get('avatar');
+  if (file instanceof File && file.size > 0) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 1_000_000) return profileForm(c, 'That picture is too large or not a JPEG, PNG or WebP.');
+    const img = await c.env.DB.prepare('INSERT INTO images (mime, data) VALUES (?, ?) RETURNING id').bind(file.type, await file.arrayBuffer()).first<{ id: number }>();
+    await c.env.DB.prepare('UPDATE users SET avatar_id = ? WHERE id = ?').bind(img!.id, c.user!.id).run();
+  } else if (str(f, 'remove_avatar') === '1') {
+    await c.env.DB.prepare('UPDATE users SET avatar_id = NULL, avatar_url = NULL WHERE id = ?').bind(c.user!.id).run();
+  }
   const next = validNext(str(f, 'next'));
   return next ? redirect(stripBase(next)) : redirect('/profile', 'saved');
 }

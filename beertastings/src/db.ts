@@ -10,6 +10,8 @@ export interface User {
   beer_prefs: string | null;
   untappd: string | null;
   consent_at: string | null;
+  avatar_id: number | null; // uploaded picture
+  avatar_url: string | null; // picture from Google
   created_at: string;
 }
 
@@ -77,7 +79,7 @@ const SCHEMA = [
     id INTEGER PRIMARY KEY,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT, phone TEXT, allergies TEXT, dietary TEXT, beer_prefs TEXT, untappd TEXT,
-    consent_at TEXT,
+    consent_at TEXT, avatar_id INTEGER, avatar_url TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   `CREATE TABLE IF NOT EXISTS login_tokens (
     hash TEXT PRIMARY KEY, email TEXT NOT NULL, next TEXT, ip TEXT,
@@ -144,6 +146,9 @@ async function migrate(db: D1Database) {
   const tcols = (await db.prepare('PRAGMA table_info(tastings)').all<{ name: string }>()).results.map((c) => c.name);
   if (!tcols.includes('image_id')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_id INTEGER').run();
   if (!tcols.includes('image_path')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_path TEXT').run();
+  const ucols = (await db.prepare('PRAGMA table_info(users)').all<{ name: string }>()).results.map((c) => c.name);
+  if (!ucols.includes('avatar_id')) await db.prepare('ALTER TABLE users ADD COLUMN avatar_id INTEGER').run();
+  if (!ucols.includes('avatar_url')) await db.prepare('ALTER TABLE users ADD COLUMN avatar_url TEXT').run();
   // Old states: draft, open, confirmed, done, cancelled.
   await db.batch([
     db.prepare("UPDATE tastings SET status = 'planning' WHERE status = 'open' AND EXISTS (SELECT 1 FROM tasting_dates d WHERE d.tasting_id = tastings.id)"),

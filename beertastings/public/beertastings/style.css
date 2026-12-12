@@ -190,3 +190,14 @@ label.cal-day:has(input:focus-visible) { outline: 2px solid var(--green); outlin
 @media (max-width: 809.98px) { .card-img { margin: -24px -20px 20px; } }
 .hero { margin: 32px 0 0; aspect-ratio: 16 / 9; max-height: 560px; overflow: hidden; border-radius: var(--radius); background: var(--ink-5); }
 @media (min-width: 1024px) { .hero { aspect-ratio: 21 / 9; } }
+.urlcell { display: flex; gap: 6px; }
+.urlcell input { min-width: 0; }
+
+/* Avatars */
+.avatar { display: inline-grid; place-items: center; border-radius: 50%; object-fit: cover; background: var(--ink-10); color: var(--ink-60); font-weight: 500; flex: none; vertical-align: middle; }
+.navme { display: inline-flex; align-items: center; gap: 8px; }
+.who { display: flex; align-items: center; gap: 10px; }
+.google { display: inline-flex; align-items: center; gap: 12px; }
+.google svg { width: 18px; height: 18px; }
+.or { display: flex; align-items: center; gap: 16px; color: var(--ink-60); font-family: var(--mono); font-weight: 300; font-size: 14px; margin: 32px 0; max-width: 640px; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--ink-20); }

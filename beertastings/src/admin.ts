@@ -17,15 +17,15 @@ import {
   type User,
 } from './db';
 import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros } from './util';
-import { statusTag, bottleTag, calendar, imageUrl, PLACEHOLDER } from './views';
+import { statusTag, bottleTag, calendar, imageUrl, PLACEHOLDER, avatar } from './views';
 import { effectiveStatus, hostDates, spotsLeft, defaultTime, isDay, todayLocal, addDays, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { sendMail, emailShell, button, type Mail } from './email';
 import { confirmationMail } from './confirm';
 import { buildIcs } from './ics';
 
-type RegRow = Registration & Pick<User, 'name' | 'email' | 'phone' | 'allergies' | 'dietary' | 'beer_prefs' | 'untappd'>;
+type RegRow = Registration & Pick<User, 'name' | 'email' | 'phone' | 'allergies' | 'dietary' | 'beer_prefs' | 'untappd' | 'avatar_id' | 'avatar_url'>;
 
-const REG_SELECT = 'SELECT r.*, u.name, u.email, u.phone, u.allergies, u.dietary, u.beer_prefs, u.untappd FROM registrations r JOIN users u ON u.id = r.user_id';
+const REG_SELECT = 'SELECT r.*, u.name, u.email, u.phone, u.allergies, u.dietary, u.beer_prefs, u.untappd, u.avatar_id, u.avatar_url FROM registrations r JOIN users u ON u.id = r.user_id';
 
 async function regsFor(db: D1Database, tastingId: number) {
   const [regs, av, fd] = await Promise.all([
@@ -126,7 +126,7 @@ export async function editForm(c: Ctx, error?: string) {
   const dateRow = (d?: TastingDate) =>
     html`<div class="rowline date"><input type="hidden" name="date_id" value="${d?.id ?? ''}"><input type="datetime-local" name="date_at" value="${d?.starts_at ?? ''}" step="900"><button type="button" class="btn quiet small" data-remove>remove</button></div>`;
   const bottleRow = (b?: (typeof bottles)[number]) =>
-    html`<div class="rowline"><input type="text" name="b_name" placeholder="Beer" value="${b?.name ?? ''}" maxlength="150"><input type="text" name="b_brewery" placeholder="Brewery" value="${b?.brewery ?? ''}" maxlength="150"><input type="text" name="b_style" placeholder="Style" value="${b?.style ?? ''}" maxlength="80"><input type="text" name="b_abv" placeholder="ABV" value="${b?.abv ?? ''}" maxlength="10"><input type="text" inputmode="url" name="b_url" placeholder="Untappd link" value="${b?.untappd_url ?? ''}" maxlength="300"><button type="button" class="btn quiet small" data-remove>remove</button></div>`;
+    html`<div class="rowline"><input type="text" name="b_name" placeholder="Beer" value="${b?.name ?? ''}" maxlength="150"><input type="text" name="b_brewery" placeholder="Brewery" value="${b?.brewery ?? ''}" maxlength="150"><input type="text" name="b_style" placeholder="Style" value="${b?.style ?? ''}" maxlength="80"><input type="text" name="b_abv" placeholder="ABV" value="${b?.abv ?? ''}" maxlength="10"><span class="urlcell"><input type="text" inputmode="url" name="b_url" placeholder="https://untappd.com/b/…" value="${b?.untappd_url ?? ''}" maxlength="300"><button type="button" class="btn quiet small" data-find title="Search this beer on Untappd, then paste its link here">find ↗</button></span><button type="button" class="btn quiet small" data-remove>remove</button></div>`;
 
   const statuses: TastingStatus[] = t?.status === 'live' ? ['live'] : ['concept', 'planning', 'archived'];
   const picked = new Set(dates.map((d) => d.starts_at.slice(0, 10)));
@@ -181,6 +181,7 @@ export async function editForm(c: Ctx, error?: string) {
       <template id="tpl-dates">${dateRow()}</template>
 
       <p class="label">.the bottles</p>
+      <p class="muted small">For each beer, tap find to search Untappd, open the right beer and copy its address. It looks like untappd.com/b/name/1234567. Without a link, guests get an Untappd search instead.</p>
       <div class="rows" id="bottles">${bottles.length ? bottles.map(bottleRow) : bottleRow()}</div>
       <div><button type="button" class="btn quiet small" data-add="bottles">add a bottle</button></div>
       <template id="tpl-bottles">${bottleRow()}</template>
@@ -224,6 +225,12 @@ export async function editForm(c: Ctx, error?: string) {
       document.addEventListener('click', (e) => {
         const add = e.target.closest('[data-add]');
         if (add) { const id = add.dataset.add; document.getElementById(id).append(document.getElementById('tpl-' + id).content.cloneNode(true)); }
+        const find = e.target.closest('[data-find]');
+        if (find) {
+          const row = find.closest('.rowline');
+          const q = [row.querySelector('[name=b_brewery]').value, row.querySelector('[name=b_name]').value].filter(Boolean).join(' ').replace(/,.*$/, '');
+          window.open('https://untappd.com/search?q=' + encodeURIComponent(q), '_blank', 'noopener');
+        }
         const rm = e.target.closest('[data-remove]');
         if (rm) {
           const row = rm.closest('.rowline');
@@ -483,7 +490,7 @@ export async function tasting(c: Ctx) {
     ${regs.length ? html`<div class="scroll"><table>
       <thead><tr><th>name</th><th>contact</th><th>allergies</th><th>diet</th><th>likes</th><th>note</th>${onList ? html`<th>on the list</th>` : ''}</tr></thead>
       <tbody>${regs.map(
-        (r) => html`<tr${onList && r.status !== 'attending' ? raw(' class="muted"') : ''}><td>${r.name}${r.untappd ? html`<br><a class="small" href="https://untappd.com/user/${encodeURIComponent(r.untappd)}" target="_blank" rel="noopener" style="color:var(--green)">untappd ↗</a>` : ''}</td>
+        (r) => html`<tr${onList && r.status !== 'attending' ? raw(' class="muted"') : ''}><td><span class="who">${avatar(r, 28)}<span>${r.name}</span></span>${r.untappd ? html`<br><a class="small" href="https://untappd.com/user/${encodeURIComponent(r.untappd)}" target="_blank" rel="noopener" style="color:var(--green)">untappd ↗</a>` : ''}</td>
         <td class="small"><a href="mailto:${r.email}">${r.email}</a>${r.phone ? html`<br><a href="tel:${r.phone.replace(/\s/g, '')}">${r.phone}</a>` : html`<br><span class="muted">not logged in yet</span>`}</td>
         <td class="${r.allergies ? '' : 'muted'}">${r.allergies || '·'}</td><td class="${r.dietary ? '' : 'muted'}">${r.dietary || '·'}</td>
         <td class="small">${r.beer_prefs || html`<span class="muted">·</span>`}</td><td class="small">${r.note || html`<span class="muted">·</span>`}</td>

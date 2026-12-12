@@ -12,6 +12,8 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/login$/, guest.loginSend],
   ['GET', /^\/auth$/, guest.authForm],
   ['POST', /^\/auth$/, guest.authVerify],
+  ['GET', /^\/auth\/google$/, guest.googleStart],
+  ['GET', /^\/auth\/google\/callback$/, guest.googleCallback],
   ['POST', /^\/logout$/, guest.logout],
   ['GET', /^\/profile$/, guest.profileForm],
   ['POST', /^\/profile$/, guest.profileSave],
