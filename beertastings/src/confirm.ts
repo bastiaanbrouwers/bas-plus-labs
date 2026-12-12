@@ -2,16 +2,16 @@
 import type { Tasting, TastingDate, Registration } from './db';
 import { esc, paragraphs, safeUrl } from './html';
 import { BASE, fmtDateTime, euros, base64Utf8 } from './util';
-import { priceFor } from './views';
+import { priceFor, imageUrl } from './views';
 import { buildIcs } from './ics';
 import { emailShell, button, type Mail } from './email';
 
 type Guest = Pick<Registration, 'bring_bottle' | 'bottle_text' | 'bottle_status'> & { email: string; name: string | null };
 
-export function tastingIcs(t: Tasting, conf: TastingDate, origin: string, r?: Guest | null) {
+export function tastingIcs(t: Tasting, conf: TastingDate, origin: string, r?: Guest | null, defaultPay?: string | null) {
   const lines = ['Beer tasting hosted by Bas Brouwers.'];
   if (t.brewery_name) lines.push(`Brewery: ${t.brewery_name}`);
-  const pay = priceFor(t, r ?? null);
+  const pay = priceFor(t, r ?? null, defaultPay);
   if (pay.cents) lines.push(`Price: ${euros(pay.cents)}${safeUrl(pay.tikkie) ? `. Pay here: ${pay.tikkie}` : ''}`);
   if (r?.bring_bottle) lines.push(`Your bottle: ${r.bottle_text || 'to be decided'}`);
   lines.push(`${origin}${BASE}/t/${t.slug}`);
@@ -28,16 +28,16 @@ export function tastingIcs(t: Tasting, conf: TastingDate, origin: string, r?: Gu
   ]);
 }
 
-export const icsAttachment = (t: Tasting, conf: TastingDate, origin: string, r?: Guest | null) => ({
+export const icsAttachment = (t: Tasting, conf: TastingDate, origin: string, r?: Guest | null, defaultPay?: string | null) => ({
   filename: `${t.slug}.ics`,
-  content: base64Utf8(tastingIcs(t, conf, origin, r)),
+  content: base64Utf8(tastingIcs(t, conf, origin, r, defaultPay)),
   content_type: 'text/calendar',
 });
 
-export function confirmationMail(t: Tasting, d: TastingDate, r: Guest, origin: string, extra?: string): Mail {
+export function confirmationMail(t: Tasting, d: TastingDate, r: Guest, origin: string, extra?: string, defaultPay?: string | null): Mail {
   const first = (r.name || '').split(' ')[0];
   const url = `${origin}${BASE}/t/${t.slug}`;
-  const pay = priceFor(t, r);
+  const pay = priceFor(t, r, defaultPay);
   const tikkie = safeUrl(pay.tikkie);
   const bottle = r.bring_bottle
     ? `<p>Your bottle: <b>${esc(r.bottle_text || 'to be decided')}</b>. ${r.bottle_status === 'approved' ? 'Approved, bring it.' : r.bottle_status === 'denied' ? "This time I'll skip it. Thanks for offering." : "I'll confirm it soon."}</p>`
@@ -54,13 +54,14 @@ export function confirmationMail(t: Tasting, d: TastingDate, r: Guest, origin: s
         ${t.location ? row('where', esc(t.location)) : ''}
         ${pay.cents ? row('price', esc(euros(pay.cents)) + (pay.discounted ? ' (with your bottle discount)' : '')) : t.price_cents === null ? row('price', 'follows soon') : ''}
        </table>
-       ${tikkie && pay.cents ? `<p>Please pay before the tasting.</p>${button(tikkie, `Pay ${euros(pay.cents)} with Tikkie`)}` : ''}
+       ${tikkie && pay.cents ? `<p>Please pay <b>${esc(euros(pay.cents))}</b> before the tasting, with "${esc(t.title.split(':')[0])}" as the description.</p>${button(tikkie, `Pay ${euros(pay.cents)}`)}` : ''}
        ${bottle}
        ${extra ? paragraphs(extra).s : ''}
        <p>The calendar file is attached. You can also download it from <a href="${esc(url)}">the tasting page</a>.</p>
        <p style="font-size:14px;color:#666">The date is confirmed, so you can no longer cancel online. If something comes up, reply to this email.</p>`,
     ),
     text: `Hi ${first},\n\nThe date is set for ${t.title}: ${fmtDateTime(d.starts_at)}.${t.location ? `\nWhere: ${t.location}` : ''}${pay.cents ? `\nPrice: ${euros(pay.cents)}` : ''}${tikkie && pay.cents ? `\nPay here: ${tikkie}` : ''}${extra ? `\n\n${extra}` : ''}\n\n${url}\n\nReply to this email if something comes up.`,
-    attachments: [icsAttachment(t, d, origin, r)],
+    attachments: [icsAttachment(t, d, origin, r, defaultPay)],
+    image: origin + imageUrl(t),
   };
 }

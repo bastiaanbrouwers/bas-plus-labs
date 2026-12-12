@@ -105,11 +105,23 @@ export function priceLine(t: Tasting) {
   return d ? `${euros(t.price_cents)} per person, ${euros(t.price_cents - d)} if you bring an approved rare bottle` : `${euros(t.price_cents)} per person`;
 }
 
-/** What this guest pays: the discount applies once their bottle is approved. */
-export function priceFor(t: Tasting, r: Pick<Registration, 'bring_bottle' | 'bottle_status'> | null) {
+/**
+ * What this guest pays: the discount applies once their bottle is approved.
+ * The payment link is the tasting's own, or else Bas's default link from admin.
+ */
+export function priceFor(t: Tasting, r: Pick<Registration, 'bring_bottle' | 'bottle_status'> | null, defaultPay?: string | null) {
   const p = t.price_cents ?? 0;
   const d = r?.bring_bottle && r.bottle_status === 'approved' && t.bottle_discount_cents ? Math.min(t.bottle_discount_cents, p) : 0;
-  return { cents: p - d, discounted: d > 0, tikkie: d > 0 && t.tikkie_url_discount ? t.tikkie_url_discount : t.tikkie_url };
+  return { cents: p - d, discounted: d > 0, tikkie: (d > 0 && t.tikkie_url_discount) || t.tikkie_url || defaultPay || null };
+}
+
+export const PLACEHOLDER = `${BASE}/images/placeholder.jpg`;
+
+/** Uploaded photo, else the static one, else the placeholder. Site-relative. */
+export function imageUrl(t: Pick<Tasting, 'image_id' | 'image_path'>) {
+  if (t.image_id) return `${BASE}/img/${t.image_id}`;
+  if (t.image_path && t.image_path.startsWith(`${BASE}/`)) return t.image_path;
+  return PLACEHOLDER;
 }
 
 export function breweryBlock(t: Tasting) {

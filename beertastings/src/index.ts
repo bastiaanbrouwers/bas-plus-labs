@@ -22,6 +22,9 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/t\/([a-z0-9-]+)\/event\.ics$/, guest.eventIcs],
   ['GET', /^\/calendar\/([A-Za-z0-9_-]+)\.ics$/, admin.feed],
   ['GET', /^\/dev\/outbox$/, guest.devOutbox],
+  ['GET', /^\/img\/(\d+)$/, guest.image],
+  ['POST', /^\/admin\/settings$/, admin.settings],
+  ['POST', /^\/admin\/t\/(\d+)\/test-email$/, admin.testEmail],
   ['GET', /^\/admin$/, admin.index],
   ['GET', /^\/admin\/new$/, admin.editForm],
   ['POST', /^\/admin\/new$/, admin.save],
@@ -54,7 +57,7 @@ async function handle(req: Request, env: Env, exec: ExecutionContext): Promise<R
   const c: Ctx = { req, env, exec, url, params: [], user, isAdmin: isAdminEmail(env, user?.email), path };
 
   // A profile needs a name, phone number and consent before anything else.
-  if (user && (!user.name || !user.phone || !user.consent_at) && !['/profile', '/logout', '/profile/delete'].includes(path)) return redirect('/profile');
+  if (user && (!user.name || !user.phone || !user.consent_at) && !['/profile', '/logout', '/profile/delete'].includes(path) && !path.startsWith('/img/')) return redirect('/profile');
 
   for (const [method, re, h] of routes) {
     const m = path.match(re);

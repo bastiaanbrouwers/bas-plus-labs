@@ -24,8 +24,12 @@ interface SeedTasting {
   brewery_info?: string;
   brewery_url?: string;
   brewery_untappd?: string;
+  image_path?: string;
   bottles: SeedBottle[];
 }
+
+const MYSTERY_DESCRIPTION =
+  'Around ten of the rarest bottles in my cellar, opened in one sitting. A few are named below. The rest stay a surprise until the night.\n\nFood and snacks on the table. Bring a rare bottle of your own if you like.';
 
 const P = 'Páihálâš';
 const H = 'Hopfengrund_';
@@ -45,6 +49,7 @@ export const SEED: SeedTasting[] = [
       'A nano brewery in Sodankylä, far north in Finnish Lapland. They call what they make Arctic wild ales.\n\nEvery beer ages in oak. They use local groundwater, berries and wild herbs, and ferment with yeasts and bacteria from the region.',
     brewery_url: 'https://paihalas.com',
     brewery_untappd: 'https://untappd.com/PaihalasBrewery',
+    image_path: '/beertastings/images/paihalas.jpg',
     bottles: [
       { name: 'Before the Rain', brewery: P, style: 'Arctic wild ale' },
       { name: 'Marred Moon', brewery: P, style: 'Arctic wild ale' },
@@ -68,6 +73,7 @@ export const SEED: SeedTasting[] = [
     brewery_info:
       'A nano brewery run by winemakers in Krems, in the Austrian wine region of the Kremstal. Everything is organic and spontaneously fermented.\n\nGrapes and fruit from their own region go into most of the beers, and they grow their own Aurora hops.',
     brewery_untappd: 'https://untappd.com/Hopfengrund_',
+    image_path: '/beertastings/images/hopfengrund.jpg',
     bottles: [
       { name: 'Dirndl & Wild 2025', brewery: H, style: 'wild ale with Austrian heritage fruit' },
       { name: 'Isabella & Wild 2024', brewery: H, style: 'wild ale with Isabella grapes' },
@@ -89,6 +95,7 @@ export const SEED: SeedTasting[] = [
     brewery_location: 'Kontich, Belgium',
     brewery_info:
       'A lambic blendery in Kontich, started by Sam Hellemans in 2018. He buys lambic, blends it and ages it in oak, often with fruit or wine grapes.\n\nThe Piedmont beers are made with Nebbiolo and Barbera from La Carlina, a winery near Alba.',
+    image_path: '/beertastings/images/bofkont.jpg',
     bottles: [
       { name: 'Nebbiolo 2024, white label', brewery: B, style: 'grape lambic' },
       { name: 'Barbera 2024, white label', brewery: B, style: 'grape lambic' },
@@ -102,12 +109,11 @@ export const SEED: SeedTasting[] = [
     ],
   },
   {
-    slug: 'premium-cellar',
-    title: 'Premium cellar tasting',
+    slug: 'cellar-highlights',
+    title: 'Cellar highlights: a mystery tasting',
     status: 'concept',
     date_hint: 'April to June 2027',
-    description:
-      'Around ten of the rarest bottles in my cellar, opened in one sitting. Food and snacks on the table.\n\nBring a rare bottle of your own and, once I approve it, you pay less.',
+    description: MYSTERY_DESCRIPTION,
     bottles: [
       { name: 'Zenne y Frontera, batch 1', brewery: '3 Fonteinen', style: 'lambic, sherry barrels' },
       { name: 'Zenne y Frontera, batch 2', brewery: '3 Fonteinen', style: 'lambic, sherry barrels' },
@@ -116,61 +122,69 @@ export const SEED: SeedTasting[] = [
       { name: 'Bottle to be announced', brewery: 'Floodland' },
       { name: 'Bottle to be announced', brewery: 'Hill Farmstead' },
       { name: 'Bottle to be announced', brewery: 'Wildflower' },
-      { name: 'More from the cellar', style: 'to be announced' },
+      { name: 'More from the cellar', style: 'revealed on the night' },
     ],
   },
 ];
 
 let done = false;
 
+/** Adds one tasting with its bottles and date in a single transaction. */
+async function insertTasting(db: D1Database, t: SeedTasting) {
+  const id = '(SELECT id FROM tastings WHERE slug = ?)';
+  const stmts = [
+    db
+      .prepare(
+        `INSERT INTO tastings (slug, title, status, description, date_hint, price_cents, bottle_discount_cents, capacity,
+          brewery_name, brewery_location, brewery_info, brewery_url, brewery_untappd, image_path)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        t.slug, t.title, t.status, t.description, t.date_hint ?? null, t.price_cents ?? null, t.bottle_discount_cents ?? null, t.capacity ?? null,
+        t.brewery_name ?? null, t.brewery_location ?? null, t.brewery_info ?? null, t.brewery_url ?? null, t.brewery_untappd ?? null, t.image_path ?? null,
+      ),
+    ...t.bottles.map((b, i) =>
+      db
+        .prepare(`INSERT INTO bottles (tasting_id, sort, name, brewery, style, abv, untappd_url) VALUES (${id}, ?, ?, ?, ?, ?, ?)`)
+        .bind(t.slug, i, b.name, b.brewery ?? null, b.style ?? null, b.abv ?? null, b.untappd_url ?? null),
+    ),
+  ];
+  if (t.confirmed_at) {
+    stmts.push(
+      db.prepare(`INSERT INTO tasting_dates (tasting_id, starts_at, kind) VALUES (${id}, ?, 'set')`).bind(t.slug, t.confirmed_at),
+      db
+        .prepare(`UPDATE tastings SET confirmed_date_id = (SELECT d.id FROM tasting_dates d WHERE d.tasting_id = ${id} AND d.kind = 'set') WHERE slug = ?`)
+        .bind(t.slug, t.slug),
+    );
+  }
+  await db.batch(stmts);
+}
+
+/**
+ * Makes sure every tasting in SEED exists, once. Each one goes in on its own, so a failed or
+ * interrupted first request can't leave some out for good. After this has run once, deleting a
+ * tasting in admin keeps it deleted.
+ */
 export async function ensureSeed(db: D1Database) {
   if (done) return;
-  if (await getSetting(db, 'seeded')) {
-    await seedV2(db);
+  if (await getSetting(db, 'seed_v3')) {
     done = true;
     return;
   }
-  const any = await db.prepare('SELECT 1 FROM tastings LIMIT 1').first();
-  if (!any) {
-    for (const t of SEED) {
-      const row = await db
-        .prepare(
-          `INSERT INTO tastings (slug, title, status, description, date_hint, price_cents, bottle_discount_cents, capacity,
-            brewery_name, brewery_location, brewery_info, brewery_url, brewery_untappd)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-        )
-        .bind(
-          t.slug, t.title, t.status, t.description, t.date_hint ?? null, t.price_cents ?? null, t.bottle_discount_cents ?? null, t.capacity ?? null,
-          t.brewery_name ?? null, t.brewery_location ?? null, t.brewery_info ?? null, t.brewery_url ?? null, t.brewery_untappd ?? null,
-        )
-        .first<{ id: number }>();
-      const id = row!.id;
-      if (t.confirmed_at) {
-        const d = await db.prepare("INSERT INTO tasting_dates (tasting_id, starts_at, kind) VALUES (?, ?, 'set') RETURNING id").bind(id, t.confirmed_at).first<{ id: number }>();
-        await db.prepare('UPDATE tastings SET confirmed_date_id = ? WHERE id = ?').bind(d!.id, id).run();
-      }
-      await db.batch(
-        t.bottles.map((b, i) =>
-          db
-            .prepare('INSERT INTO bottles (tasting_id, sort, name, brewery, style, abv, untappd_url) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .bind(id, i, b.name, b.brewery ?? null, b.style ?? null, b.abv ?? null, b.untappd_url ?? null),
-        ),
-      );
+  // The premium cellar tasting became the mystery tasting.
+  await db
+    .prepare("UPDATE tastings SET slug = 'cellar-highlights', title = 'Cellar highlights: a mystery tasting', description = ? WHERE slug = 'premium-cellar' AND updated_at IS NULL")
+    .bind(MYSTERY_DESCRIPTION)
+    .run();
+  for (const t of SEED) {
+    const row = await db.prepare('SELECT id, image_id, image_path FROM tastings WHERE slug = ?').bind(t.slug).first<{ id: number; image_id: number | null; image_path: string | null }>();
+    try {
+      if (!row) await insertTasting(db, t);
+      else if (t.image_path && !row.image_id && !row.image_path) await db.prepare('UPDATE tastings SET image_path = ? WHERE id = ?').bind(t.image_path, row.id).run();
+    } catch (e) {
+      console.error(`seed ${t.slug}`, e); // another request got there first
     }
   }
-  await setSetting(db, 'seeded', new Date().toISOString());
-  await setSetting(db, 'seed_v2', new Date().toISOString());
+  await setSetting(db, 'seed_v3', new Date().toISOString());
   done = true;
-}
-
-/** Fixes from 9 December for a database seeded by the first version. Skips anything Bas has edited. */
-async function seedV2(db: D1Database) {
-  if (await getSetting(db, 'seed_v2')) return;
-  const untouched = 'updated_at IS NULL';
-  await db.batch([
-    db.prepare(`UPDATE tasting_dates SET starts_at = '2027-02-27T14:00', kind = 'set' WHERE id = (SELECT confirmed_date_id FROM tastings WHERE slug = 'hopfengrund' AND ${untouched})`),
-    db.prepare(`UPDATE tastings SET status = 'concept' WHERE slug IN ('paihalas-arctic-wild-ales','bofkont') AND ${untouched}`),
-    db.prepare(`UPDATE tastings SET status = 'concept', price_cents = NULL, bottle_discount_cents = NULL, capacity = NULL WHERE slug = 'premium-cellar' AND ${untouched}`),
-  ]);
-  await setSetting(db, 'seed_v2', new Date().toISOString());
 }

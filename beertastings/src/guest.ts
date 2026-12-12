@@ -8,6 +8,7 @@ import {
   getRegistration,
   getAvailability,
   getFreeDays,
+  getSetting,
   getUserByEmail,
   deleteUser,
   type Tasting,
@@ -18,7 +19,7 @@ import {
 import { BASE, randomToken, sha256, isEmail, str, strs, fmtDateTime, euros } from './util';
 import { effectiveStatus, hostDates, spotsLeft, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { confirmationMail, tastingIcs } from './confirm';
-import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, calendar, priceLine, priceFor } from './views';
+import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, calendar, priceLine, priceFor, imageUrl } from './views';
 import { sendMail, emailShell, button } from './email';
 
 const DAY = 86400000;
@@ -58,6 +59,7 @@ export async function list(c: Ctx) {
     const soldOut = t.status === 'live' && spotsLeft(t, attendingOf(t)) === 0;
     const cta = !r || (t.status === 'live' && r.status !== 'attending' && !soldOut) ? CTA[t.status] : null;
     return html`<article class="card">
+      <a class="card-img" href="${BASE}/t/${t.slug}" tabindex="-1" aria-hidden="true"><img src="${imageUrl(t)}" alt="" loading="lazy"></a>
       <div class="row">
         <div>
           <h2 class="h3"><a href="${BASE}/t/${t.slug}" style="text-decoration:none">${t.title}</a></h2>
@@ -114,6 +116,7 @@ export async function tastingPage(c: Ctx) {
   const status = effectiveStatus(t, conf);
   if (status === 'archived' && !c.isAdmin) return notFound(c);
   const r = c.user ? await getRegistration(db, t.id, c.user.id) : null;
+  const defaultPay = await getSetting(db, 'pay_link');
   const left = spotsLeft(t, att?.n ?? 0);
   const soldOut = status === 'live' && left === 0;
   const loginCta = (label: string) =>
@@ -128,7 +131,7 @@ export async function tastingPage(c: Ctx) {
   } else if (status === 'live') {
     if (r?.status === 'attending') {
       label = 'your spot';
-      panel = attendingPanel(t, conf!, r);
+      panel = attendingPanel(t, conf!, r, defaultPay);
     } else if (soldOut) {
       label = 'sold out';
       panel = html`<div class="box"><p>The date is set for <b>${fmtDateTime(conf!.starts_at)}</b> and this tasting is sold out.</p></div>`;
@@ -161,6 +164,7 @@ export async function tastingPage(c: Ctx) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:12px">${statusTag(status, soldOut)}${regTag(r, status)}${r ? bottleTag(r) : ''}</div>
     </div>
     ${t.brewery_name ? html`<p class="lede" style="margin-top:8px">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
+    <figure class="hero"><img src="${imageUrl(t)}" alt="${t.title}"></figure>
     <dl class="kv" style="margin-top:40px">
       <dt>when</dt><dd>${whenLine(t, dates)}</dd>
       <dt>price</dt><dd>${t.price_cents !== null ? priceLine(t) : html`<span class="muted">to follow</span>`}</dd>
@@ -181,13 +185,13 @@ export async function tastingPage(c: Ctx) {
   );
 }
 
-function attendingPanel(t: Tasting, conf: TastingDate, r: Registration) {
-  const pay = priceFor(t, r);
+function attendingPanel(t: Tasting, conf: TastingDate, r: Registration, defaultPay: string | null) {
+  const pay = priceFor(t, r, defaultPay);
   return html`<div class="box">
     <dl class="kv">
       <dt>date</dt><dd><b>${fmtDateTime(conf.starts_at)}</b></dd>
       ${t.location ? html`<dt>address</dt><dd>${t.location}</dd>` : ''}
-      <dt>pay</dt><dd>${pay.cents ? html`${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay with Tikkie ↗</a>` : html` <span class="muted">(payment link follows)</span>`}` : html`<span class="muted">price and payment link follow</span>`}</dd>
+      <dt>pay</dt><dd>${pay.cents ? html`${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay now ↗</a>` : html` <span class="muted">(payment link follows)</span>`}` : html`<span class="muted">price and payment link follow</span>`}</dd>
       ${r.bring_bottle ? html`<dt>your bottle</dt><dd>${r.bottle_text || 'to be decided'} ${bottleTag(r)}</dd>` : ''}
     </dl>
     <div class="actions" style="margin-top:24px"><a class="btn primary" href="${BASE}/t/${t.slug}/event.ics">add to calendar <span class="arr">↓</span></a></div>
@@ -312,7 +316,7 @@ export async function register(c: Ctx) {
   if (joining && conf) {
     c.exec.waitUntil(
       sendMail(c.env, [
-        confirmationMail(t, conf, { email: u.email, name: u.name, bring_bottle: bring ? 1 : 0, bottle_text: bottleText, bottle_status: bottleStatus as Registration['bottle_status'] }, c.url.origin),
+        confirmationMail(t, conf, { email: u.email, name: u.name, bring_bottle: bring ? 1 : 0, bottle_text: bottleText, bottle_status: bottleStatus as Registration['bottle_status'] }, c.url.origin, undefined, await getSetting(db, 'pay_link')),
       ]),
     );
   }
@@ -372,7 +376,7 @@ export async function eventIcs(c: Ctx) {
   const r = await getRegistration(db, t.id, c.user!.id);
   if (r?.status !== 'attending' && !c.isAdmin) return notFound(c);
   const conf = (await getDates(db, t.id)).find((d) => d.id === t.confirmed_date_id)!;
-  return new Response(tastingIcs(t, conf, c.url.origin, r ? { ...r, email: c.user!.email, name: c.user!.name } : null), {
+  return new Response(tastingIcs(t, conf, c.url.origin, r ? { ...r, email: c.user!.email, name: c.user!.name } : null, await getSetting(db, 'pay_link')), {
     headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${t.slug}.ics"`, 'Cache-Control': 'no-store' },
   });
 }
@@ -569,4 +573,14 @@ export async function devOutbox(c: Ctx) {
       <iframe sandbox="allow-popups allow-top-navigation-by-user-activation" srcdoc="${r.html}" style="width:100%;height:420px;border:0;margin-top:12px;background:#f4f4f2"></iframe></div>`,
     )}`,
   );
+}
+
+/* ---------- uploaded photos ---------- */
+
+export async function image(c: Ctx) {
+  const row = await c.env.DB.prepare('SELECT mime, data FROM images WHERE id = ?').bind(Number(c.params[0])).first<{ mime: string; data: ArrayBuffer | number[] }>();
+  if (!row) return new Response('Not found', { status: 404 });
+  const body = row.data instanceof ArrayBuffer ? row.data : new Uint8Array(row.data);
+  // A new upload gets a new id, so a photo never changes under its URL.
+  return new Response(body, { headers: { 'Content-Type': row.mime, 'Cache-Control': 'public, max-age=31536000, immutable' } });
 }

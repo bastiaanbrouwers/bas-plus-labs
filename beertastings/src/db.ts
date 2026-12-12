@@ -34,6 +34,8 @@ export interface Tasting {
   tikkie_url_discount: string | null;
   bottle_discount_cents: number | null;
   date_hint: string | null;
+  image_id: number | null; // uploaded in admin, stored in D1
+  image_path: string | null; // static file under /beertastings/images
   confirmed_date_id: number | null;
 }
 
@@ -90,6 +92,7 @@ const SCHEMA = [
     duration_min INTEGER NOT NULL DEFAULT 180,
     brewery_name TEXT, brewery_location TEXT, brewery_info TEXT, brewery_url TEXT, brewery_untappd TEXT,
     tikkie_url TEXT, tikkie_url_discount TEXT, bottle_discount_cents INTEGER, date_hint TEXT,
+    image_id INTEGER, image_path TEXT,
     confirmed_date_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS tasting_dates (
@@ -109,6 +112,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS free_days (
     registration_id INTEGER NOT NULL, day TEXT NOT NULL,
     PRIMARY KEY (registration_id, day))`,
+  `CREATE TABLE IF NOT EXISTS images (
+    id INTEGER PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS dev_outbox (
     id INTEGER PRIMARY KEY, to_addr TEXT, subject TEXT, html TEXT, attachments TEXT,
@@ -135,6 +141,9 @@ export function ensureSchema(db: D1Database) {
 async function migrate(db: D1Database) {
   const cols = (await db.prepare('PRAGMA table_info(tasting_dates)').all<{ name: string }>()).results.map((c) => c.name);
   if (!cols.includes('kind')) await db.prepare("ALTER TABLE tasting_dates ADD COLUMN kind TEXT NOT NULL DEFAULT 'host'").run();
+  const tcols = (await db.prepare('PRAGMA table_info(tastings)').all<{ name: string }>()).results.map((c) => c.name);
+  if (!tcols.includes('image_id')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_id INTEGER').run();
+  if (!tcols.includes('image_path')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_path TEXT').run();
   // Old states: draft, open, confirmed, done, cancelled.
   await db.batch([
     db.prepare("UPDATE tastings SET status = 'planning' WHERE status = 'open' AND EXISTS (SELECT 1 FROM tasting_dates d WHERE d.tasting_id = tastings.id)"),

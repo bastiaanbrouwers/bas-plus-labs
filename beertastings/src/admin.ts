@@ -17,8 +17,8 @@ import {
   type User,
 } from './db';
 import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros } from './util';
-import { statusTag, bottleTag, calendar } from './views';
-import { effectiveStatus, hostDates, spotsLeft, defaultTime, isDay, todayLocal, WEEKDAY_TIME, WEEKEND_TIME } from './state';
+import { statusTag, bottleTag, calendar, imageUrl, PLACEHOLDER } from './views';
+import { effectiveStatus, hostDates, spotsLeft, defaultTime, isDay, todayLocal, addDays, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { sendMail, emailShell, button, type Mail } from './email';
 import { confirmationMail } from './confirm';
 import { buildIcs } from './ics';
@@ -41,6 +41,8 @@ async function regsFor(db: D1Database, tastingId: number) {
 const regWithUser = (db: D1Database, id: number) => db.prepare(`${REG_SELECT} WHERE r.id = ?`).bind(id).first<RegRow>();
 const intParam = (c: Ctx) => parseInt(c.params[0], 10);
 const confOf = (t: Tasting, dates: TastingDate[]) => dates.find((d) => d.id === t.confirmed_date_id) ?? null;
+const payLink = (db: D1Database) => getSetting(db, 'pay_link');
+const photo = (c: Ctx, t: Tasting) => c.url.origin + imageUrl(t);
 
 /* ---------- index ---------- */
 
@@ -59,6 +61,7 @@ export async function index(c: Ctx) {
   ).results;
   const withState = rows.map((t) => ({ ...t, state: effectiveStatus(t, t.conf ? ({ starts_at: t.conf } as TastingDate) : null) }));
   const feed = `${c.url.origin}${BASE}/calendar/${await feedToken(db)}.ics`;
+  const pay = await payLink(db);
   const guests = await db.prepare('SELECT COUNT(*) AS n FROM users WHERE name IS NOT NULL').first<{ n: number }>();
 
   const group = (state: TastingStatus, intro: string) => {
@@ -92,6 +95,12 @@ export async function index(c: Ctx) {
     ${group('concept', 'Guests register interest. No dates yet.')}
     ${group('archived', 'Past or closed. Only you can see these.')}
     <p class="muted small" style="margin-top:24px">${guests?.n ?? 0} guests with a profile.</p>
+
+    <p class="label">.payment</p>
+    <form class="form box" method="post" action="${BASE}/admin/settings" style="max-width:none">
+      <label class="field"><span>your payment link</span><input type="text" inputmode="url" name="pay_link" maxlength="300" value="${pay ?? ''}" placeholder="https://bunq.me/…"><small>Goes in every confirmation email with the amount to pay, unless a tasting has its own link. Guests fill in the amount themselves.</small></label>
+      <div><button class="btn small primary" type="submit">save</button></div>
+    </form>
 
     <p class="label">.your calendar</p>
     <div class="box">
@@ -129,21 +138,28 @@ export async function editForm(c: Ctx, error?: string) {
     <p class="mono small muted"><a href="${BASE}/admin${t ? `/t/${t.id}` : ''}" style="text-decoration:none">← back</a></p>
     <h1 class="h2" style="margin-top:24px">${t ? 'edit tasting' : 'new tasting'}</h1>
     ${error ? html`<div class="notice err" style="margin-top:24px">${error}</div>` : ''}
-    <form class="form" method="post" action="${BASE}/admin/${t ? `t/${t.id}/edit` : 'new'}" style="max-width:none;margin-top:32px">
+    <form class="form" method="post" enctype="multipart/form-data" action="${BASE}/admin/${t ? `t/${t.id}/edit` : 'new'}" style="max-width:none;margin-top:32px">
       <div class="split">
         <label class="field"><span>title <span class="req">*</span></span><input type="text" name="title" required maxlength="120" value="${v('title')}"></label>
         <label class="field"><span>state</span><select name="status">${statuses.map((s) => html`<option value="${s}" ${(t?.status ?? 'concept') === s ? raw('selected') : ''}>${s}</option>`)}</select>
           <small>Concept: register interest. Planning: register and pick dates. Live: set by confirming a date on the tasting page.</small></label>
       </div>
       <label class="field"><span>description</span><textarea name="description" maxlength="3000">${v('description')}</textarea></label>
+      <div class="split" style="align-items:start">
+        <figure class="hero" style="margin:0"><img id="img-preview" src="${t ? imageUrl(t) : PLACEHOLDER}" alt=""></figure>
+        <div class="stack">
+          <label class="field"><span>photo</span><input type="file" name="image" id="img-input" accept="image/jpeg,image/png,image/webp"><small>Wide photos work best. Shrunk to 1600 pixels before upload. Without a photo, the placeholder shows.</small></label>
+          ${t?.image_id || t?.image_path ? html`<label class="check"><input type="checkbox" name="remove_image" value="1"> <span class="small">Remove the photo and show the placeholder</span></label>` : ''}
+        </div>
+      </div>
       <div class="split">
         <label class="field"><span>price per person (€)</span><input type="text" name="price" inputmode="decimal" value="${t?.price_cents != null ? (t.price_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty shows 'price to follow'"></label>
         <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${v('capacity')}"><small>When live, the tasting is sold out once this many are on the list.</small></label>
         <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${v('location')}"><small>Only shown to guests on the list.</small></label>
         <label class="field"><span>length in minutes</span><input type="number" name="duration_min" min="30" max="720" step="15" value="${t?.duration_min ?? 180}"></label>
-        <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="https://tikkie.me/pay/…"><small>Goes in the confirmation email.</small></label>
+        <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="Empty uses your default link"><small>Only if this tasting needs a different link, like a Tikkie for the exact amount.</small></label>
         <label class="field"><span>discount for an approved bottle (€)</span><input type="text" name="bottle_discount" inputmode="decimal" value="${t?.bottle_discount_cents != null ? (t.bottle_discount_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty for no discount"></label>
-        <label class="field"><span>tikkie link with discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${v('tikkie_url_discount')}" placeholder="https://tikkie.me/pay/…"><small>Sent to guests whose bottle you approved.</small></label>
+        <label class="field"><span>payment link with discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${v('tikkie_url_discount')}" placeholder="Empty uses the normal link"><small>Sent to guests whose bottle you approved. The email always states the right amount.</small></label>
         <label class="field"><span>when, roughly</span><input type="text" name="date_hint" maxlength="80" value="${v('date_hint')}" placeholder="March to April 2027"><small>Shown until there is a date.</small></label>
       </div>
 
@@ -176,6 +192,22 @@ export async function editForm(c: Ctx, error?: string) {
       const tpl = document.getElementById('tpl-dates');
       const timeFor = (day) => [0, 6].includes(new Date(day + 'T00:00:00Z').getUTCDay()) ? '${raw(WEEKEND_TIME)}' : '${raw(WEEKDAY_TIME)}';
       const sortRows = () => [...rows.children].sort((a, b) => a.querySelector('[name=date_at]').value.localeCompare(b.querySelector('[name=date_at]').value)).forEach((r) => rows.append(r));
+      // Shrink the photo in the browser so uploads stay small.
+      document.getElementById('img-input').addEventListener('change', async (e) => {
+        const input = e.target;
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const bmp = await createImageBitmap(file);
+        const scale = Math.min(1, 1600 / bmp.width);
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(bmp.width * scale); cv.height = Math.round(bmp.height * scale);
+        cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+        const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.82));
+        const dt = new DataTransfer();
+        dt.items.add(new File([blob], 'photo.jpg', { type: 'image/jpeg' }));
+        input.files = dt.files;
+        document.getElementById('img-preview').src = URL.createObjectURL(blob);
+      });
       document.getElementById('host-cal').addEventListener('change', (e) => {
         const box = e.target.closest('input[name=host_pick]');
         if (!box) return;
@@ -291,10 +323,24 @@ export async function save(c: Ctx) {
     stmts.push(db.prepare('INSERT INTO bottles (tasting_id, sort, name, brewery, style, abv, untappd_url) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(tid, i, b.name, b.brewery, b.style, b.abv, b.url)),
   );
   await db.batch(stmts);
+
+  // Photo: a new upload replaces the old one. Removing falls back to the placeholder.
+  // Old photos stay stored, so emails that already went out keep showing them.
+  const file = f.get('image');
+  if (file instanceof File && file.size > 0) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return editForm(c, 'The photo has to be a JPEG, PNG or WebP.');
+    if (file.size > 1_900_000) return editForm(c, 'The photo is too large. Try a smaller one, under 1.9 MB.');
+    const img = await db.prepare('INSERT INTO images (mime, data) VALUES (?, ?) RETURNING id').bind(file.type, await file.arrayBuffer()).first<{ id: number }>();
+    await db.prepare('UPDATE tastings SET image_id = ? WHERE id = ?').bind(img!.id, tid).run();
+  } else if (str(f, 'remove_image') === '1') {
+    await db.prepare('UPDATE tastings SET image_id = NULL, image_path = NULL WHERE id = ?').bind(tid).run();
+  }
   return redirect(`/admin/t/${tid}`, 'saved');
 }
 
 export async function remove(c: Ctx) {
+  const t = await getTasting(c.env.DB, intParam(c));
+  if (t?.image_id) await c.env.DB.prepare('DELETE FROM images WHERE id = ?').bind(t.image_id).run();
   await deleteTasting(c.env.DB, intParam(c));
   return redirect('/admin', 'saved');
 }
@@ -333,6 +379,7 @@ export async function setStatus(c: Ctx) {
           `<p>Hi ${esc((r.name || '').split(' ')[0])},</p><p>You registered interest in <b>${esc(t.title)}</b>. Planning has started. Tick the dates that work for you and I pick the one most people can make.</p>${button(url, 'Pick your dates')}`,
         ),
         text: `Planning has started for ${t.title}. Tick the dates that work for you: ${url}`,
+        image: photo(c, t),
       })),
     );
     return redirect(`/admin/t/${t.id}`, res.ok ? 'planning' : 'mailfail');
@@ -416,6 +463,7 @@ export async function tasting(c: Ctx) {
     <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
       <a class="btn small" href="${BASE}/admin/t/${t.id}/edit">edit</a>
       <a class="btn small quiet" href="${BASE}/t/${t.slug}">view as guest ↗</a>
+      <form class="inline" method="post" action="${BASE}/admin/t/${t.id}/test-email"><button class="btn small quiet" type="submit">email me a test confirmation</button></form>
       ${actions}
     </div>
 
@@ -497,6 +545,7 @@ export async function confirmForm(c: Ctx) {
   }
   const avail = regs.filter(isIn);
   const over = t.capacity && avail.length > t.capacity;
+  const pay = await payLink(db);
 
   return page(
     c,
@@ -513,11 +562,11 @@ export async function confirmForm(c: Ctx) {
         (r) => html`<label class="check"><input type="checkbox" name="reg" value="${r.id}" ${isIn(r) ? raw('checked') : ''}> <span>${r.name} ${startsAt && !isIn(r) ? html`<span class="muted small">(didn't pick this date)</span>` : ''} ${r.bring_bottle ? bottleTag(r) : ''}</span></label>`,
       )}
       </fieldset>` : ''}
-      <label class="field"><span>tikkie link</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="https://tikkie.me/pay/…"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or send the link later by email.' : `${euros(t.price_cents)} per person.`}</small></label>
-      ${t.bottle_discount_cents ? html`<label class="field"><span>tikkie link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="https://tikkie.me/pay/…"><small>For guests whose bottle you approved.</small></label>` : ''}
+      <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="${pay ? `Empty uses ${pay}` : 'Set your default link in admin first'}"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or the email says the price follows.' : `${euros(t.price_cents)} per person.`}</small></label>
+      ${t.bottle_discount_cents ? html`<label class="field"><span>payment link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="Empty uses the normal link"><small>For guests whose bottle you approved.</small></label>` : ''}
       <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}"></label>
       <label class="field"><span>extra note in the email</span><textarea name="extra" maxlength="2000" placeholder="Optional"></textarea></label>
-      <p class="muted small">Everyone ticked gets a confirmation email with the date, address, Tikkie link and a calendar file. The tasting goes live. Others can still sign up until it is full.</p>
+      <p class="muted small">Everyone ticked gets a confirmation email with the date, address, payment link and a calendar file. The tasting goes live. Others can still sign up until it is full.</p>
       <div><button class="btn primary" type="submit">confirm and send <span class="arr">↗</span></button></div>
     </form></div>`,
   );
@@ -553,7 +602,8 @@ export async function confirm(c: Ctx) {
   ]);
   if (extra) await setSetting(db, `extra_${t.id}`, extra);
   const t2: Tasting = { ...t, status: 'live', confirmed_date_id: d.id, tikkie_url: tikkie, tikkie_url_discount: tikkieDiscount, location };
-  const res = await sendMail(c.env, regs.filter((r) => picked.has(r.id)).map((r) => confirmationMail(t2, d!, r, c.url.origin, extra || undefined)));
+  const pay = await payLink(db);
+  const res = await sendMail(c.env, regs.filter((r) => picked.has(r.id)).map((r) => confirmationMail(t2, d!, r, c.url.origin, extra || undefined, pay)));
   return redirect(`/admin/t/${t.id}`, res.ok ? 'confirmed' : 'mailfail');
 }
 
@@ -580,6 +630,7 @@ export async function bottle(c: Ctx) {
           : `<p>Hi ${first},</p><p>Thanks for offering ${what} for <b>${esc(t.title)}</b>. The line-up is full this time, so leave it in your cellar. Your spot is not affected.</p>`,
       ),
       text: s === 'approved' ? `Yes, bring ${r.bottle_text || 'a bottle'} to ${t.title}.${discount}` : `Thanks for offering ${r.bottle_text || 'a bottle'} for ${t.title}. The line-up is full this time.`,
+      image: photo(c, t),
     },
   ]);
   return redirect(`/admin/t/${r.tasting_id}`, res.ok ? 'saved' : 'mailfail');
@@ -597,7 +648,7 @@ export async function attend(c: Ctx) {
   }
   await db.prepare("UPDATE registrations SET status = 'attending' WHERE id = ?").bind(r.id).run();
   const d = (await getDates(db, t.id)).find((x) => x.id === t.confirmed_date_id)!;
-  const res = await sendMail(c.env, [confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined)]);
+  const res = await sendMail(c.env, [confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined, await payLink(db))]);
   return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
 }
 
@@ -623,13 +674,14 @@ export async function addGuest(c: Ctx) {
   let mail: Mail;
   if (status === 'attending') {
     const d = (await getDates(db, t.id)).find((x) => x.id === t.confirmed_date_id)!;
-    mail = confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined);
+    mail = confirmationMail(t, d, r, c.url.origin, (await getSetting(db, `extra_${t.id}`)) || undefined, await payLink(db));
   } else if (t.status === 'planning') {
     mail = {
       to: email,
       subject: `Pick your dates: ${t.title}`,
       html: emailShell(`<p>Hi ${first},</p><p>I added you to <b>${esc(t.title)}</b>. Log in with this email address to tick the dates that work and add allergies and diet.</p>${button(url, 'Pick your dates')}`),
       text: `I added you to ${t.title}. Log in with this email address to tick the dates that work: ${url}`,
+      image: photo(c, t),
     };
   } else {
     mail = {
@@ -637,6 +689,7 @@ export async function addGuest(c: Ctx) {
       subject: `You're on the list for ${t.title}`,
       html: emailShell(`<p>Hi ${first},</p><p>I added you to the interest list for <b>${esc(t.title)}</b>. I email you when you can pick dates.</p>${button(url, 'See the tasting')}`),
       text: `I added you to the interest list for ${t.title}. I email you when you can pick dates. ${url}`,
+      image: photo(c, t),
     };
   }
   const res = await sendMail(c.env, [mail]);
@@ -661,6 +714,7 @@ export async function email(c: Ctx) {
       subject,
       html: emailShell(`<p>Hi ${esc((r.name || '').split(' ')[0])},</p>${paragraphs(body).s}<p style="margin-top:24px"><a href="${esc(url)}">${esc(t.title)}</a></p>`),
       text: `Hi ${(r.name || '').split(' ')[0]},\n\n${body}\n\n${url}`,
+      image: photo(c, t),
     })),
   );
   return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
@@ -701,4 +755,34 @@ export async function feed(c: Ctx) {
 export async function feedReset(c: Ctx) {
   await setSetting(c.env.DB, 'feed_token', randomToken(24));
   return redirect('/admin', 'feedreset');
+}
+
+/* ---------- settings and test email ---------- */
+
+export async function settings(c: Ctx) {
+  const f = await c.req.formData();
+  const link = httpsOrEmpty(str(f, 'pay_link', 300));
+  if (link) await setSetting(c.env.DB, 'pay_link', link);
+  else await c.env.DB.prepare("DELETE FROM settings WHERE key = 'pay_link'").run();
+  return redirect('/admin', 'saved');
+}
+
+/** Sends Bas the confirmation email for this tasting, as a guest would get it. */
+export async function testEmail(c: Ctx) {
+  const db = c.env.DB;
+  const t = await getTasting(db, intParam(c));
+  if (!t || !c.user) return redirect('/admin');
+  const dates = await getDates(db, t.id);
+  const day = addDays(todayLocal(), 14);
+  const d = confOf(t, dates) ?? hostDates(dates)[0] ?? { id: 0, tasting_id: t.id, starts_at: `${day}T${defaultTime(day)}`, kind: 'set' as const };
+  const mail = confirmationMail(
+    { ...t, location: t.location || 'Your address goes here' },
+    d,
+    { email: c.user.email, name: c.user.name, bring_bottle: 0, bottle_text: null, bottle_status: null },
+    c.url.origin,
+    (await getSetting(db, `extra_${t.id}`)) || undefined,
+    await payLink(db),
+  );
+  const res = await sendMail(c.env, [{ ...mail, subject: `[test] ${mail.subject}` }]);
+  return redirect(`/admin/t/${t.id}`, res.ok ? 'emailed' : 'mailfail');
 }
