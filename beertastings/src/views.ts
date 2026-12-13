@@ -50,7 +50,7 @@ export function layout(c: PageCtx, title: string, body: Safe, flash?: string | n
 </head>
 <body>
 <header class="top"><div class="wrap">
-  <a class="name" href="/">bas brouwers</a>
+  <a class="name" href="${BASE}">bas brouwers</a>
   <nav aria-label="Beer tastings">
     <a href="${BASE}" class="${c.path === '/' ? 'on' : ''}">tastings</a>
     ${c.user ? html`<a href="${BASE}/profile" class="navme ${on('/profile')}">${avatar(c.user, 24)}<span>profile</span></a>` : html`<a href="${BASE}/login" class="green">log in</a>`}
