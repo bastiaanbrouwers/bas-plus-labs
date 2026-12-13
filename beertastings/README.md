@@ -80,3 +80,7 @@ npm run dev
 ```
 
 Open http://localhost:8787/beertastings. To test Google sign-in locally, run a stand-in token server and set GOOGLE_TOKEN_URL in .dev.vars. It's ignored unless DEV=1. With DEV=1 and no Resend key, emails land in http://localhost:8787/beertastings/dev/outbox, login links included.
+
+## deploys
+
+Pushes to `main` that touch `beertastings/` build and deploy automatically through Workers Builds.
