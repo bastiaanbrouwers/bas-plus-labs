@@ -17,7 +17,7 @@ import {
   type User,
 } from './db';
 import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros } from './util';
-import { stateTags, bottleTag, calendar, imageUrl, PLACEHOLDER, avatar, fmtMonths, priceText, isEstimate, INCLUDES, includesOf, icon } from './views';
+import { stateTags, bottleTag, calendar, imageUrl, PLACEHOLDER, avatar, fmtMonths, priceText, isEstimate, INCLUDES, includesOf, icon, placeOf, DEFAULT_PLACE, DEFAULT_SEATS } from './views';
 import { effectiveStatus, hostDates, spotsLeft, regState, defaultTime, isDay, isMonth, todayLocal, addDays, STAGE, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { sendMail, emailShell, button, type Mail } from './email';
 import { confirmationMail } from './confirm';
@@ -158,8 +158,9 @@ export async function editForm(c: Ctx, error?: string) {
           <small>Fill in both for an estimate, like €30 to €40. Fill in only the first for a fixed price. Guests only get a payment button once the price is fixed.</small></div>
         <div class="field"><span>included</span>
           <div class="pair">${INCLUDES.map((k) => html`<label class="check incl"><input type="checkbox" name="includes" value="${k}" ${t && includesOf(t).includes(k) ? raw('checked') : ''}> <span>${icon(k)} ${k}</span></label>`)}</div></div>
-        <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${v('capacity')}"><small>Once the date is set, the tasting is full when this many are on the list.</small></label>
-        <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${v('location')}"><small>Only shown to guests on the list.</small></label>
+        <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${t ? v('capacity') : DEFAULT_SEATS}"><small>Once the date is set, the tasting is full when this many are on the list. Empty for no limit.</small></label>
+        <label class="field"><span>where</span><input type="text" name="place" maxlength="120" value="${t ? placeOf(t) : DEFAULT_PLACE}"><small>Shown to everyone. Empty means ${DEFAULT_PLACE}.</small></label>
+        <label class="field"><span>street address</span><input type="text" name="location" maxlength="200" value="${v('location')}" placeholder="Optional"><small>Only for guests on the list: on their page, in the confirmation and the calendar file.</small></label>
         <label class="field"><span>length in minutes</span><input type="number" name="duration_min" min="30" max="720" step="15" value="${t?.duration_min ?? 180}"></label>
         <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="Empty uses your default link"><small>Only if this tasting needs a different link, like a Tikkie for the exact amount.</small></label>
         <label class="field"><span>discount for an approved bottle (€)</span><input type="text" name="bottle_discount" inputmode="decimal" value="${t?.bottle_discount_cents != null ? (t.bottle_discount_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty for no discount"></label>
@@ -297,6 +298,7 @@ export async function save(c: Ctx) {
     month_to: isMonth(str(f, 'month_to')) ? str(f, 'month_to') : null,
     capacity: intOrNull(str(f, 'capacity')),
     location: str(f, 'location', 200) || null,
+    place: str(f, 'place', 120) || null,
     duration_min: intOrNull(str(f, 'duration_min')) || 180,
     brewery_name: str(f, 'brewery_name', 120) || null,
     brewery_location: str(f, 'brewery_location', 120) || null,
@@ -405,6 +407,18 @@ export async function setStatus(c: Ctx) {
   return redirect(`/admin/t/${t.id}`, 'status');
 }
 
+/** Change the number of seats from the tasting page. Empty means no limit. */
+export async function setSeats(c: Ctx) {
+  const db = c.env.DB;
+  const t = await getTasting(db, intParam(c));
+  if (!t) return notFound(c);
+  const f = await c.req.formData();
+  const n = intOrNull(str(f, 'capacity'));
+  const capacity = n && n > 0 ? Math.min(n, 200) : null;
+  await db.prepare("UPDATE tastings SET capacity = ?, updated_at = datetime('now') WHERE id = ?").bind(capacity, t.id).run();
+  return redirect(`/admin/t/${t.id}`, 'saved');
+}
+
 /** Close or reopen registration by hand. Guests already registered keep their place. */
 export async function setRegistration(c: Ctx) {
   const db = c.env.DB;
@@ -494,6 +508,7 @@ export async function tasting(c: Ctx) {
       <a class="btn small quiet" href="${BASE}/t/${t.slug}">view as guest ↗</a>
       <form class="inline" method="post" action="${BASE}/admin/t/${t.id}/test-email"><button class="btn small quiet" type="submit">email me a test confirmation</button></form>
       ${actions}
+      ${state !== 'archived' ? html`<form class="inline seats-form" method="post" action="${BASE}/admin/t/${t.id}/seats"><label>seats <input type="number" name="capacity" min="1" max="200" value="${t.capacity ?? ''}" placeholder="no limit"></label><button class="btn small quiet" type="submit">save</button></form>` : ''}
       ${state !== 'archived' ? html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/registration"><input type="hidden" name="closed" value="${t.reg_closed ? '0' : '1'}"><button class="btn small quiet" type="submit">${t.reg_closed ? 'open registration' : 'close registration'}</button></form>` : ''}
     </div>
 
@@ -594,7 +609,7 @@ export async function confirmForm(c: Ctx) {
       </fieldset>` : ''}
       <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="${pay ? `Empty uses ${pay}` : 'Set your default link in admin first'}"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or the email says the price follows.' : isEstimate(t) ? `The price is still an estimate, ${priceText(t)}. The email says so and leaves out the payment button. Set one amount in edit first to include it.` : `${euros(t.price_cents)} per person.`}</small></label>
       ${t.bottle_discount_cents ? html`<label class="field"><span>payment link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="Empty uses the normal link"><small>For guests whose bottle you approved.</small></label>` : ''}
-      <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}"></label>
+      <label class="field"><span>street address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}" placeholder="Optional"><small>Goes in the email under ${placeOf(t)}.</small></label>
       <label class="field"><span>extra note in the email</span><textarea name="extra" maxlength="2000" placeholder="Optional"></textarea></label>
       <p class="muted small">Everyone ticked gets a confirmation email with the date, address, payment link and a calendar file. The tasting becomes planned. Others can still sign up until every seat is taken.</p>
       <div><button class="btn primary" type="submit">confirm and send <span class="arr">↗</span></button></div>
@@ -772,7 +787,7 @@ export async function feed(c: Ctx) {
         start: t.starts_at,
         durationMin: t.duration_min || 180,
         summary: `Beer tasting: ${t.title}`,
-        location: t.location,
+        location: t.location ? `${placeOf(t)}, ${t.location}` : placeOf(t),
         description: `${guests.length} guests: ${guests.join(', ')}\n\nAllergies and diet: ${c.url.origin}${BASE}/admin/t/${t.id}`,
         url: `${c.url.origin}${BASE}/admin/t/${t.id}`,
       };
@@ -806,7 +821,7 @@ export async function testEmail(c: Ctx) {
   const day = addDays(todayLocal(), 14);
   const d = confOf(t, dates) ?? hostDates(dates)[0] ?? { id: 0, tasting_id: t.id, starts_at: `${day}T${defaultTime(day)}`, kind: 'set' as const };
   const mail = confirmationMail(
-    { ...t, location: t.location || 'Your address goes here' },
+    t,
     d,
     { email: c.user.email, name: c.user.name, bring_bottle: 0, bottle_text: null, bottle_status: null },
     c.url.origin,

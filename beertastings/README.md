@@ -44,6 +44,8 @@ Bas (admin, the address in ADMIN_EMAIL)
 - See who can make which date. Pick one, choose who's in, confirm. Confirming sends the email with date, address, Tikkie link and .ics file, and makes the tasting planned.
 - Set a date straight away from an idea, for a fixed group.
 - Close or reopen registration at any stage.
+- Change the number of seats from the tasting page. New tastings start at 10.
+- Where shows to everyone and defaults to Bas' House, Utrecht. A street address is optional and only goes to guests on the list.
 - Add a guest by name and email. On a planned tasting they go straight on the list.
 - Approve or decline bottles. Add or remove guests after confirming.
 - Email everyone on the list, or everyone registered.

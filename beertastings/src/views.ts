@@ -94,18 +94,15 @@ export function bottleTag(r: Registration) {
 export function bottleList(bottles: Bottle[]) {
   if (!bottles.length) return html`<p class="muted">The bottle list follows.</p>`;
   return html`<ul class="bottles">${bottles.map(
-    (b, i) => html`<li style="--i:${i}"><div><div class="b-name">${b.name}</div><div class="b-meta">${[b.brewery, b.style, b.abv ? `${b.abv.replace(/%$/, '')}%` : ''].filter(Boolean).join(' · ')}</div></div>
-    ${untappdLink(b)}</li>`,
+    (b, i) => html`<li style="--i:${i}"><div><div class="b-name">${bottleName(b)}</div><div class="b-meta">${[b.brewery, b.style, b.abv ? `${b.abv.replace(/%$/, '')}%` : ''].filter(Boolean).join(' · ')}</div></div></li>`,
   )}</ul>`;
 }
 
-/** Exact Untappd link when set, otherwise an Untappd search for the beer. */
-function untappdLink(b: Bottle) {
-  const exact = safeUrl(b.untappd_url);
-  if (exact) return html`<a href="${exact}" target="_blank" rel="noopener">untappd ↗</a>`;
-  if (/to be announced|more from|six more/i.test(b.name)) return '';
-  const q = encodeURIComponent([b.brewery, b.name].filter(Boolean).join(' ').replace(/,.*$/, ''));
-  return html`<a href="https://untappd.com/search?q=${q}" target="_blank" rel="noopener">find on untappd ↗</a>`;
+/** The beer name, linked to its Untappd page when there is one. A small label shows on hover. */
+function bottleName(b: Bottle) {
+  const url = safeUrl(b.untappd_url);
+  if (!url) return b.name;
+  return html`<a class="b-link" href="${url}" target="_blank" rel="noopener" title="${b.name} on Untappd">${b.name}<span class="b-ut" aria-hidden="true"><i>untappd</i>↗</span></a>`;
 }
 
 /** True when the price is a range: an estimate until Bas sets one amount. */
@@ -170,16 +167,21 @@ export function includesList(t: Pick<Tasting, 'includes'>) {
  * When, price, what's included and seats, each with its own label so they stand apart
  * from the body copy. Used on the overview cards and on the tasting page.
  */
-export function facts(t: Tasting, dates: TastingDate[], status: TastingStatus, left: number, opts: { seats?: boolean } = {}) {
+export function facts(t: Tasting, dates: TastingDate[], status: TastingStatus, left: number, opts: { seats?: boolean; where?: boolean } = {}) {
   const p = priceText(t);
   const inc = includesOf(t);
   return html`<dl class="facts">
     <div class="f"><dt>when</dt><dd>${whenLine(t, dates)}</dd></div>
     <div class="f f-price"><dt>per person</dt><dd>${p ? html`<b>${p}</b>${isEstimate(t) ? html`<small>estimate</small>` : ''}` : html`<span class="soft">to follow</span>`}</dd></div>
     ${inc.length ? html`<div class="f"><dt>included</dt><dd>${includesList(t)}</dd></div>` : ''}
+    ${opts.where ? html`<div class="f"><dt>where</dt><dd>${placeOf(t)}</dd></div>` : ''}
     ${opts.seats && t.capacity ? html`<div class="f"><dt>seats</dt><dd>${status === 'live' ? `${left} of ${t.capacity} left` : `max ${t.capacity}`}</dd></div>` : ''}
   </dl>`;
 }
+
+export const DEFAULT_PLACE = "Bas' House, Utrecht";
+export const DEFAULT_SEATS = 10;
+export const placeOf = (t: Pick<Tasting, 'place'>) => t.place || DEFAULT_PLACE;
 
 export const PLACEHOLDER = `${BASE}/images/placeholder.jpg`;
 

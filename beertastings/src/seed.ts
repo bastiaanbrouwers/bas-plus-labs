@@ -1,5 +1,6 @@
 // The first tastings, loaded once into an empty database. Edit them in admin afterwards.
 import { getSetting, setSetting } from './db';
+import { DEFAULT_SEATS } from './views';
 
 interface SeedBottle {
   name: string;
@@ -73,7 +74,6 @@ export const SEED: SeedTasting[] = [
     title: 'Hopfengrund_: wild ales from the Kremstal',
     status: 'live',
     confirmed_at: '2027-02-27T14:00',
-    capacity: 6,
     price_cents: 3500,
     price_to_cents: 4000,
     includes: 'drinks,snacks',
@@ -87,10 +87,10 @@ export const SEED: SeedTasting[] = [
     image_path: '/beertastings/images/hopfengrund.jpg',
     bottles: [
       { name: 'Dirndl & Wild 2025', brewery: H, style: 'wild ale with Austrian heritage fruit', untappd_url: 'https://untappd.com/b/hopfengrund-dirndl-and-wild-2025/7727340' },
-      { name: 'Isabella & Wild 2024', brewery: H, style: 'wild ale with Isabella grapes' },
+      { name: 'Isabella & Wild 2024', brewery: H, style: 'wild ale with Isabella grapes', untappd_url: 'https://untappd.com/b/hopfengrund-isabella-and-wild-2024/6438567' },
       { name: 'Marille & Wild 2025, late release', brewery: H, style: 'wild ale with Wachau apricots, an extra year on the lees', untappd_url: 'https://untappd.com/b/hopfengrund-marille-and-wild-2025-late-release/7666353' },
       { name: 'Hop & Wild 2025', brewery: H, style: 'wild ale with fresh Aurora hops', untappd_url: 'https://untappd.com/b/hopfengrund-hop-and-wild-2025/6961506' },
-      { name: 'Elderflower & Wild 2025', brewery: H, style: 'wild ale with elderflower' },
+      { name: 'Elderflower & Wild 2025', brewery: H, style: 'wild ale with elderflower', untappd_url: 'https://untappd.com/b/hopfengrund-elderflower-and-wild-2025/6720126' },
       { name: 'Rose & Wild 2026', brewery: H, style: 'edition A, Rose de Resht petals, 30 bottles made' },
       { name: 'Verbena & Wild 2025', brewery: H, style: 'edition C, verbena', untappd_url: 'https://untappd.com/b/hopfengrund-verbena-and-wild-2025/7727341' },
     ],
@@ -161,7 +161,7 @@ async function insertTasting(db: D1Database, t: SeedTasting) {
       )
       .bind(
         t.slug, t.title, t.status, t.description, t.date_hint ?? null, t.month_from ?? null, t.month_to ?? null, t.price_cents ?? null, t.price_to_cents ?? null, t.includes ?? null,
-        t.bottle_discount_cents ?? null, t.capacity ?? null,
+        t.bottle_discount_cents ?? null, t.capacity ?? DEFAULT_SEATS,
         t.brewery_name ?? null, t.brewery_location ?? null, t.brewery_info ?? null, t.brewery_url ?? null, t.brewery_untappd ?? null, t.image_path ?? null,
       ),
     ...t.bottles.map((b, i) =>
@@ -191,6 +191,7 @@ export async function ensureSeed(db: D1Database) {
   if (await getSetting(db, 'seed_v3')) {
     await seedV4(db);
     await seedV5(db);
+    await seedV6(db);
     done = true;
     return;
   }
@@ -211,6 +212,7 @@ export async function ensureSeed(db: D1Database) {
   await setSetting(db, 'seed_v3', new Date().toISOString());
   await seedV4(db);
   await seedV5(db);
+  await seedV6(db);
   done = true;
 }
 
@@ -271,4 +273,28 @@ async function seedV5(db: D1Database) {
   }
   await db.batch(stmts);
   await setSetting(db, 'seed_v5', new Date().toISOString());
+}
+
+/**
+ * December 2026: every tasting gets 10 seats unless Bas set a number, Hopfengrund_ goes from 6 to 10,
+ * and two more Untappd links.
+ */
+async function seedV6(db: D1Database) {
+  if (await getSetting(db, 'seed_v6')) return;
+  const stmts: D1PreparedStatement[] = [
+    db.prepare('UPDATE tastings SET capacity = ? WHERE capacity IS NULL').bind(DEFAULT_SEATS),
+    db.prepare("UPDATE tastings SET capacity = ? WHERE slug = 'hopfengrund' AND capacity = 6").bind(DEFAULT_SEATS),
+  ];
+  for (const t of SEED) {
+    for (const b of t.bottles) {
+      if (!b.untappd_url) continue;
+      stmts.push(
+        db
+          .prepare('UPDATE bottles SET untappd_url = ? WHERE untappd_url IS NULL AND name = ? AND tasting_id = (SELECT id FROM tastings WHERE slug = ?)')
+          .bind(b.untappd_url, b.name, t.slug),
+      );
+    }
+  }
+  await db.batch(stmts);
+  await setSetting(db, 'seed_v6', new Date().toISOString());
 }

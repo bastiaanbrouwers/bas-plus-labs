@@ -2,7 +2,7 @@
 import type { Tasting, TastingDate, Registration } from './db';
 import { esc, paragraphs, safeUrl } from './html';
 import { BASE, fmtDateTime, euros, base64Utf8 } from './util';
-import { priceFor, priceText, imageUrl } from './views';
+import { priceFor, priceText, imageUrl, placeOf } from './views';
 import { buildIcs } from './ics';
 import { emailShell, button, type Mail } from './email';
 
@@ -22,7 +22,7 @@ export function tastingIcs(t: Tasting, conf: TastingDate, origin: string, r?: Gu
       start: conf.starts_at,
       durationMin: t.duration_min || 180,
       summary: `Beer tasting: ${t.title}`,
-      location: t.location,
+      location: t.location ? `${placeOf(t)}, ${t.location}` : placeOf(t),
       description: lines.join('\n'),
       url: `${origin}${BASE}/t/${t.slug}`,
     },
@@ -52,7 +52,7 @@ export function confirmationMail(t: Tasting, d: TastingDate, r: Guest, origin: s
        <p>The date is set. See you at <b>${esc(t.title)}</b>.</p>
        <table style="margin:20px 0;border-collapse:collapse;font-size:15px">
         ${row('when', `<b>${esc(fmtDateTime(d.starts_at))}</b>`)}
-        ${t.location ? row('where', esc(t.location)) : ''}
+        ${row('where', esc(placeOf(t)) + (t.location ? `<br>${esc(t.location)}` : ''))}
         ${pay.estimate ? row('price', `about ${esc(priceText(t) ?? '')}. I send the final amount and payment link before the tasting.`) : pay.cents ? row('price', esc(euros(pay.cents)) + (pay.discounted ? ' (with your bottle discount)' : '')) : t.price_cents === null ? row('price', 'follows soon') : ''}
        </table>
        ${tikkie && pay.cents ? `<p>Please pay <b>${esc(euros(pay.cents))}</b> before the tasting, with "${esc(t.title.split(':')[0])}" as the description.</p>${button(tikkie, `Pay ${euros(pay.cents)}`)}` : ''}
@@ -61,7 +61,7 @@ export function confirmationMail(t: Tasting, d: TastingDate, r: Guest, origin: s
        <p>The calendar file is attached. You can also download it from <a href="${esc(url)}">the tasting page</a>.</p>
        <p style="font-size:14px;color:#666">The date is confirmed, so you can no longer cancel online. If something comes up, reply to this email.</p>`,
     ),
-    text: `Hi ${first},\n\nThe date is set for ${t.title}: ${fmtDateTime(d.starts_at)}.${t.location ? `\nWhere: ${t.location}` : ''}${pay.estimate ? `\nPrice: about ${priceText(t)}, final amount follows` : pay.cents ? `\nPrice: ${euros(pay.cents)}` : ''}${tikkie && pay.cents ? `\nPay here: ${tikkie}` : ''}${extra ? `\n\n${extra}` : ''}\n\n${url}\n\nReply to this email if something comes up.`,
+    text: `Hi ${first},\n\nThe date is set for ${t.title}: ${fmtDateTime(d.starts_at)}.\nWhere: ${placeOf(t)}${t.location ? `, ${t.location}` : ''}${pay.estimate ? `\nPrice: about ${priceText(t)}, final amount follows` : pay.cents ? `\nPrice: ${euros(pay.cents)}` : ''}${tikkie && pay.cents ? `\nPay here: ${tikkie}` : ''}${extra ? `\n\n${extra}` : ''}\n\n${url}\n\nReply to this email if something comes up.`,
     attachments: [icsAttachment(t, d, origin, r, defaultPay)],
     image: origin + imageUrl(t),
   };

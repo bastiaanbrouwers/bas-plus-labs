@@ -25,7 +25,6 @@ export interface Tasting {
   description: string | null;
   price_cents: number | null;
   capacity: number | null;
-  location: string | null;
   duration_min: number;
   brewery_name: string | null;
   brewery_location: string | null;
@@ -41,6 +40,8 @@ export interface Tasting {
   month_from: string | null; // rough timing before there is a date, YYYY-MM
   month_to: string | null;
   reg_closed: number; // 1: Bas closed registration by hand
+  place: string | null; // where, shown to everyone. Empty means Bas's house
+  location: string | null; // street address, only for guests on the list
   image_id: number | null; // uploaded in admin, stored in D1
   image_path: string | null; // static file under /beertastings/images
   confirmed_date_id: number | null;
@@ -99,7 +100,7 @@ const SCHEMA = [
     duration_min INTEGER NOT NULL DEFAULT 180,
     brewery_name TEXT, brewery_location TEXT, brewery_info TEXT, brewery_url TEXT, brewery_untappd TEXT,
     tikkie_url TEXT, tikkie_url_discount TEXT, bottle_discount_cents INTEGER, date_hint TEXT,
-    price_to_cents INTEGER, includes TEXT, month_from TEXT, month_to TEXT, reg_closed INTEGER NOT NULL DEFAULT 0,
+    price_to_cents INTEGER, includes TEXT, month_from TEXT, month_to TEXT, reg_closed INTEGER NOT NULL DEFAULT 0, place TEXT,
     image_id INTEGER, image_path TEXT,
     confirmed_date_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT)`,
@@ -152,7 +153,7 @@ async function migrate(db: D1Database) {
   const tcols = (await db.prepare('PRAGMA table_info(tastings)').all<{ name: string }>()).results.map((c) => c.name);
   if (!tcols.includes('image_id')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_id INTEGER').run();
   if (!tcols.includes('image_path')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_path TEXT').run();
-  for (const [col, type] of [['price_to_cents', 'INTEGER'], ['includes', 'TEXT'], ['month_from', 'TEXT'], ['month_to', 'TEXT'], ['reg_closed', 'INTEGER NOT NULL DEFAULT 0']]) {
+  for (const [col, type] of [['price_to_cents', 'INTEGER'], ['includes', 'TEXT'], ['month_from', 'TEXT'], ['month_to', 'TEXT'], ['reg_closed', 'INTEGER NOT NULL DEFAULT 0'], ['place', 'TEXT']]) {
     if (!tcols.includes(col)) await db.prepare(`ALTER TABLE tastings ADD COLUMN ${col} ${type}`).run();
   }
   const ucols = (await db.prepare('PRAGMA table_info(users)').all<{ name: string }>()).results.map((c) => c.name);

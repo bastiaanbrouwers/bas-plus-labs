@@ -20,7 +20,7 @@ import {
 import { BASE, randomToken, sha256, isEmail, str, strs, fmtDateTime, euros } from './util';
 import { effectiveStatus, hostDates, spotsLeft, regState, sortKey, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME, type RegState } from './state';
 import { confirmationMail, tastingIcs } from './confirm';
-import { stateTags, stageTag, regStateTag, regTag, bottleTag, facts, infoTiles, fmtMonths, chips, calendar, priceText, priceFor, isEstimate, imageUrl, avatar } from './views';
+import { stateTags, stageTag, regStateTag, regTag, bottleTag, facts, infoTiles, fmtMonths, chips, calendar, priceText, priceFor, isEstimate, imageUrl, avatar, placeOf } from './views';
 import { sendMail, emailShell, button } from './email';
 
 const DAY = 86400000;
@@ -159,7 +159,7 @@ export async function tastingPage(c: Ctx) {
     <h1 class="h1" style="margin-top:16px">${t.title}</h1>
     ${t.brewery_name ? html`<p class="lede" style="margin-top:8px">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
     <figure class="hero"><img src="${imageUrl(t)}" alt="${t.title}"></figure>
-    <div class="facts-box">${facts(t, dates, status, left, { seats: true })}
+    <div class="facts-box">${facts(t, dates, status, left, { seats: true, where: true })}
       ${!isEstimate(t) && t.bottle_discount_cents && t.price_cents ? html`<p class="facts-note">${euros(Math.min(t.bottle_discount_cents, t.price_cents))} off if you bring a rare bottle I approve.</p>` : ''}
       ${isEstimate(t) ? html`<p class="facts-note">An estimate. The final price depends on how many people join, and comes with the confirmation.</p>` : ''}
     </div>
@@ -176,7 +176,7 @@ function attendingPanel(t: Tasting, conf: TastingDate, r: Registration, defaultP
   return html`<div class="box">
     <dl class="kv">
       <dt>date</dt><dd><b>${fmtDateTime(conf.starts_at)}</b></dd>
-      ${t.location ? html`<dt>address</dt><dd>${t.location}</dd>` : ''}
+      <dt>where</dt><dd>${placeOf(t)}${t.location ? html`<br>${t.location}` : ''}</dd>
       <dt>pay</dt><dd>${pay.estimate ? html`about ${priceText(t)} <span class="muted">(final amount and payment link follow)</span>` : pay.cents ? html`${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay now ↗</a>` : html` <span class="muted">(payment link follows)</span>`}` : html`<span class="muted">price and payment link follow</span>`}</dd>
       ${r.bring_bottle ? html`<dt>your bottle</dt><dd>${r.bottle_text || 'to be decided'} ${bottleTag(r)}</dd>` : ''}
     </dl>
