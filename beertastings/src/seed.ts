@@ -15,6 +15,10 @@ interface SeedTasting {
   status: 'concept' | 'planning' | 'live';
   description: string;
   date_hint?: string;
+  month_from?: string; // YYYY-MM
+  month_to?: string;
+  price_to_cents?: number; // set: price_cents to this is an estimate
+  includes?: string;
   confirmed_at?: string; // single fixed date, Amsterdam time
   price_cents?: number;
   bottle_discount_cents?: number;
@@ -40,7 +44,11 @@ export const SEED: SeedTasting[] = [
     slug: 'paihalas-arctic-wild-ales',
     title: 'Páihálâš: Arctic wild ales',
     status: 'concept',
-    date_hint: 'March to April 2027',
+    month_from: '2027-03',
+    month_to: '2027-04',
+    price_cents: 3000,
+    price_to_cents: 4000,
+    includes: 'drinks,snacks',
     description:
       'The full 2026 bottle club from Páihálâš. Twelve bottles of barrel-aged wild ale from Finnish Lapland.\n\nSix are in the cellar. Six more arrive in December, picked from their barrels. Register now and I send you the dates once they are set.',
     brewery_name: P,
@@ -51,12 +59,12 @@ export const SEED: SeedTasting[] = [
     brewery_untappd: 'https://untappd.com/PaihalasBrewery',
     image_path: '/beertastings/images/paihalas.jpg',
     bottles: [
-      { name: 'Before the Rain', brewery: P, style: 'Arctic wild ale' },
-      { name: 'Marred Moon', brewery: P, style: 'Arctic wild ale' },
-      { name: 'Cloudless Brow', brewery: P, style: 'Arctic wild ale' },
-      { name: 'Perforated Sky', brewery: P, style: 'Arctic wild ale' },
-      { name: 'Handhefty', brewery: P, style: 'Arctic wild ale' },
-      { name: 'Deadfire', brewery: P, style: 'Arctic wild ale' },
+      { name: 'Before the Rain', brewery: P, style: 'Arctic wild ale', untappd_url: 'https://untappd.com/b/paihalas-brewery-before-the-rain/6810088' },
+      { name: 'Marred Moon', brewery: P, style: 'Arctic wild ale', untappd_url: 'https://untappd.com/b/paihalas-brewery-marred-moon/6810087' },
+      { name: 'Cloudless Brow', brewery: P, style: 'Arctic wild ale', untappd_url: 'https://untappd.com/b/paihalas-brewery-cloudless-brow/6810090' },
+      { name: 'Perforated Sky', brewery: P, style: 'Arctic wild ale', untappd_url: 'https://untappd.com/b/paihalas-brewery-perforated-sky/6646366' },
+      { name: 'Handhefty', brewery: P, style: 'Arctic wild ale', untappd_url: 'https://untappd.com/b/paihalas-brewery-handhefty/6646363' },
+      { name: 'Deadfire', brewery: P, style: 'Arctic wild ale', untappd_url: 'https://untappd.com/b/paihalas-brewery-deadfire/6646362' },
       { name: 'Six more from the barrels', brewery: P, style: 'announced in December 2026' },
     ],
   },
@@ -66,6 +74,9 @@ export const SEED: SeedTasting[] = [
     status: 'live',
     confirmed_at: '2027-02-27T14:00',
     capacity: 6,
+    price_cents: 3500,
+    price_to_cents: 4000,
+    includes: 'drinks,snacks',
     description:
       'Two of the Hopfengrund_ collection boxes, edition A and edition C. Five shared bottles, two of each, plus both rare sixth bottles.\n\nThe Rose & Wild 2026 is one of 30 bottles made worldwide.',
     brewery_name: H,
@@ -88,7 +99,11 @@ export const SEED: SeedTasting[] = [
     slug: 'bofkont',
     title: 'Bofkont: lambic meets Piedmont',
     status: 'concept',
-    date_hint: 'date to follow',
+    month_from: '2027-02',
+    month_to: '2027-03',
+    price_cents: 3000,
+    price_to_cents: 4000,
+    includes: 'drinks,snacks',
     description:
       'Bofkont box C, Once Wasn\'t Enough. Nine bottles from their winter release, including the fourth Piedmont vintage and a new Bourbon Rye Kriek.\n\nRegister now and I send you the dates once they are set.',
     brewery_name: B,
@@ -97,29 +112,33 @@ export const SEED: SeedTasting[] = [
       'A lambic blendery in Kontich, started by Sam Hellemans in 2018. He buys lambic, blends it and ages it in oak, often with fruit or wine grapes.\n\nThe Piedmont beers are made with Nebbiolo and Barbera from La Carlina, a winery near Alba.',
     image_path: '/beertastings/images/bofkont.jpg',
     bottles: [
-      { name: 'Nebbiolo 2024, white label', brewery: B, style: 'grape lambic' },
+      { name: 'Nebbiolo 2024, white label', brewery: B, style: 'grape lambic', untappd_url: 'https://untappd.com/b/bofkont-nebbiolo-2024-white-label/7719061' },
       { name: 'Barbera 2024, white label', brewery: B, style: 'grape lambic', untappd_url: 'https://untappd.com/b/bofkont-barbera-2024-white-label/7719069' },
-      { name: 'Nebbiolo, blue label', brewery: B, style: 'grape lambic' },
+      { name: 'Nebbiolo 2024, blue label', brewery: B, style: 'grape lambic', untappd_url: 'https://untappd.com/b/bofkont-nebbiolo-blue-label-2024/7721968' },
       { name: 'Barbera, blue label', brewery: B, style: 'grape lambic' },
-      { name: 'Olasz Rizling 2024', brewery: B, style: 'grape lambic' },
-      { name: 'Bourbon Rye Kriek 2023', brewery: B },
+      { name: 'Olasz Rizling 2024', brewery: B, style: 'grape lambic', untappd_url: 'https://untappd.com/b/bofkont-olasz-rizling-2024/7719054' },
+      { name: 'Bourbon Rye Kriek 2023', brewery: B, untappd_url: 'https://untappd.com/b/bofkont-bourbon-rye-kriek-2023/7704292' },
       { name: 'Carlina 2024', brewery: B, untappd_url: 'https://untappd.com/b/bofkont-carlina-2024/7719058' },
-      { name: 'Geen Kriek wel Barrique 2024', brewery: B },
-      { name: "Once Wasn't Enough 2024, Dr. No 2019 edition", brewery: B },
+      { name: 'Geen Kriek wel Barrique 2024', brewery: B, untappd_url: 'https://untappd.com/b/bofkont-geen-kriek-wel-barrique-2024/7705601' },
+      { name: "Once Wasn't Enough 2024, Dr. No 2019 edition", brewery: B, untappd_url: 'https://untappd.com/b/bofkont-once-wasn-t-enough-2024/7721986' },
     ],
   },
   {
     slug: 'cellar-highlights',
     title: 'Cellar highlights: a mystery tasting',
     status: 'concept',
-    date_hint: 'April to June 2027',
+    month_from: '2027-04',
+    month_to: '2027-06',
+    price_cents: 8000,
+    price_to_cents: 9000,
+    includes: 'drinks,snacks,dinner',
     description: MYSTERY_DESCRIPTION,
     image_path: '/beertastings/images/cellar-highlights.jpg',
     bottles: [
       { name: 'Zenne y Frontera, batch 1', brewery: '3 Fonteinen', style: 'lambic, sherry barrels', untappd_url: 'https://untappd.com/b/brouwerij-3-fonteinen-3-fonteinen-zenne-y-frontera-batch-1/1220676' },
       { name: 'Zenne y Frontera, batch 2', brewery: '3 Fonteinen', style: 'lambic, sherry barrels', untappd_url: 'https://untappd.com/b/brouwerij-3-fonteinen-3-fonteinen-zenne-y-frontera-solera-batch-2/2271599' },
-      { name: 'Sensei 1', brewery: 'Bokke x Mikkeller Baghaven', untappd_url: 'https://untappd.com/b/mikkeller-baghaven-sensei/3208945' },
-      { name: 'Sensei 2', brewery: 'Bokke x Insight Cellars' },
+      { name: 'Sensei blend 1', brewery: 'Bokke x Baghaven', untappd_url: 'https://untappd.com/b/baghaven-brewing-and-blending-sensei-blend-i/3208945' },
+      { name: 'Sensei 2020', brewery: 'Bokke x Insight Cellars', untappd_url: 'https://untappd.com/b/insight-cellars-sensei-2020/5500850' },
       { name: 'Bottle to be announced', brewery: 'Floodland' },
       { name: 'Bottle to be announced', brewery: 'Hill Farmstead' },
       { name: 'Bottle to be announced', brewery: 'Wildflower' },
@@ -136,12 +155,13 @@ async function insertTasting(db: D1Database, t: SeedTasting) {
   const stmts = [
     db
       .prepare(
-        `INSERT INTO tastings (slug, title, status, description, date_hint, price_cents, bottle_discount_cents, capacity,
+        `INSERT INTO tastings (slug, title, status, description, date_hint, month_from, month_to, price_cents, price_to_cents, includes, bottle_discount_cents, capacity,
           brewery_name, brewery_location, brewery_info, brewery_url, brewery_untappd, image_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
-        t.slug, t.title, t.status, t.description, t.date_hint ?? null, t.price_cents ?? null, t.bottle_discount_cents ?? null, t.capacity ?? null,
+        t.slug, t.title, t.status, t.description, t.date_hint ?? null, t.month_from ?? null, t.month_to ?? null, t.price_cents ?? null, t.price_to_cents ?? null, t.includes ?? null,
+        t.bottle_discount_cents ?? null, t.capacity ?? null,
         t.brewery_name ?? null, t.brewery_location ?? null, t.brewery_info ?? null, t.brewery_url ?? null, t.brewery_untappd ?? null, t.image_path ?? null,
       ),
     ...t.bottles.map((b, i) =>
@@ -170,6 +190,7 @@ export async function ensureSeed(db: D1Database) {
   if (done) return;
   if (await getSetting(db, 'seed_v3')) {
     await seedV4(db);
+    await seedV5(db);
     done = true;
     return;
   }
@@ -189,6 +210,7 @@ export async function ensureSeed(db: D1Database) {
   }
   await setSetting(db, 'seed_v3', new Date().toISOString());
   await seedV4(db);
+  await seedV5(db);
   done = true;
 }
 
@@ -214,4 +236,39 @@ async function seedV4(db: D1Database) {
   }
   await db.batch(stmts);
   await setSetting(db, 'seed_v4', new Date().toISOString());
+}
+
+// Bottles renamed in December 2026, old name to new.
+const RENAMED: [string, string, string, string][] = [
+  ['cellar-highlights', 'Sensei 1', 'Sensei blend 1', 'Bokke x Baghaven'],
+  ['cellar-highlights', 'Sensei 2', 'Sensei 2020', 'Bokke x Insight Cellars'],
+  ['bofkont', 'Nebbiolo, blue label', 'Nebbiolo 2024, blue label', 'Bofkont'],
+];
+
+/**
+ * December 2026: month ranges, price estimates, what's included, and more Untappd links.
+ * Like seedV4 it only fills empty fields, so anything Bas set in admin stays.
+ */
+async function seedV5(db: D1Database) {
+  if (await getSetting(db, 'seed_v5')) return;
+  const tid = '(SELECT id FROM tastings WHERE slug = ?)';
+  const stmts: D1PreparedStatement[] = RENAMED.map(([slug, from, to, brewery]) =>
+    db.prepare(`UPDATE bottles SET name = ?, brewery = ? WHERE name = ? AND tasting_id = ${tid}`).bind(to, brewery, from, slug),
+  );
+  for (const t of SEED) {
+    if (t.month_from) stmts.push(db.prepare('UPDATE tastings SET month_from = ?, month_to = ? WHERE slug = ? AND month_from IS NULL').bind(t.month_from, t.month_to ?? null, t.slug));
+    if (t.price_cents != null) stmts.push(db.prepare('UPDATE tastings SET price_cents = ?, price_to_cents = ? WHERE slug = ? AND price_cents IS NULL').bind(t.price_cents, t.price_to_cents ?? null, t.slug));
+    if (t.includes) stmts.push(db.prepare('UPDATE tastings SET includes = ? WHERE slug = ? AND includes IS NULL').bind(t.includes, t.slug));
+    for (const b of t.bottles) {
+      if (!b.untappd_url) continue;
+      // The old Sensei 1 link pointed at the same beer under an older name, so it gets replaced too.
+      stmts.push(
+        db
+          .prepare(`UPDATE bottles SET untappd_url = ? WHERE (untappd_url IS NULL OR untappd_url LIKE '%/3208945') AND name = ? AND tasting_id = ${tid}`)
+          .bind(b.untappd_url, b.name, t.slug),
+      );
+    }
+  }
+  await db.batch(stmts);
+  await setSetting(db, 'seed_v5', new Date().toISOString());
 }

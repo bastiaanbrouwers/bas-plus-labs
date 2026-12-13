@@ -4,14 +4,28 @@ Registration for Bas's beer tastings, at bas.plus/beertastings.
 
 ## what it does
 
-Every tasting is in one of four states. `src/state.ts` holds the rules.
+Every tasting shows two things apart. `src/state.ts` holds the rules.
 
-| state | guests see | button |
-| --- | --- | --- |
-| concept | the tasting, maybe without date or price | register interest |
-| planning | the dates Bas set, or a calendar to pick any day if he set none | register |
-| live | the confirmed date. Sign-ups stay open until max people is reached, then it shows sold out | sign up |
-| archived | nothing. Only Bas sees it in admin. Live tastings move here by themselves once they are over | |
+Its stage, where it stands. In the database this is `status`.
+
+| stage | stored as | guests see | button |
+| --- | --- | --- | --- |
+| idea | concept | the tasting with a rough month range and a price estimate | register interest |
+| picking a date | planning | the dates Bas set, or a calendar to pick any day if he set none | pick your dates |
+| planned | live | the confirmed date and seats left | sign up |
+| past | archived | nothing. Only Bas sees it in admin. Planned tastings move here by themselves once they are over | |
+
+Its registration, whether you can still join.
+
+| registration | when |
+| --- | --- |
+| open | the default |
+| full | a planned tasting has no seats left |
+| closed | Bas closed it in admin. People already registered keep their place |
+
+The overview lists planned tastings first, then picking a date, then ideas. Within each, soonest first, by date or by the month range.
+
+A price is fixed (one amount) or an estimate (from and to). Guests only get a payment button once it's fixed. Each tasting can show what's included: drinks, snacks, dinner.
 
 Start times follow a rule of thumb: weekdays 19:30, weekends 14:00 with food. Bas can change every date.
 
@@ -26,13 +40,14 @@ Guests
 
 Bas (admin, the address in ADMIN_EMAIL)
 - Create and edit tastings. Tap the days that work for him in a calendar.
-- Move a concept to planning, which emails everyone interested to pick dates.
-- See who can make which date. Pick one, choose who's in, confirm. Confirming sends the email with date, address, Tikkie link and .ics file, and makes the tasting live.
-- Set a date straight away from concept, for a fixed group.
-- Add a guest by name and email. On a live tasting they go straight on the list.
+- Move an idea to picking a date, which emails everyone interested to pick dates.
+- See who can make which date. Pick one, choose who's in, confirm. Confirming sends the email with date, address, Tikkie link and .ics file, and makes the tasting planned.
+- Set a date straight away from an idea, for a fixed group.
+- Close or reopen registration at any stage.
+- Add a guest by name and email. On a planned tasting they go straight on the list.
 - Approve or decline bottles. Add or remove guests after confirming.
 - Email everyone on the list, or everyone registered.
-- Subscribe to a private calendar feed in Google Calendar with every live tasting and its guest list.
+- Subscribe to a private calendar feed in Google Calendar with every planned tasting and its guest list.
 
 ## first tastings
 

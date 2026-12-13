@@ -30,4 +30,4 @@ Small projects around bas.plus. One folder per project, each its own Cloudflare 
 
 ## design
 
-Follow bas.plus: black background, white text, white at 50% for body copy, green `#00ff77` accent. `beertastings` uses a light version of this: white background, dark text, `#00843d` for green text and lines, `#00ff77` only as a fill behind black text. Manrope for text, DM Mono 300 for labels. Section labels start with a dot, like `.about`, followed by a rule. Square outline buttons with a ↗ arrow.
+Follow bas.plus: black background, white text, white at 50% for body copy, green `#00ff77` accent. `beertastings` uses a light version of this: off-white page (`#f3f3ef`) with white cards, dark text, `#00843d` for green text and lines, `#00ff77` only as a fill behind black text. Its tags and buttons are filled for contrast: the main button is `#00ff77` with a black border and offset shadow, other buttons are black. Manrope for text, DM Mono 300 for labels. Section labels start with a dot, like `.about`, followed by a rule. Square outline buttons with a ↗ arrow.

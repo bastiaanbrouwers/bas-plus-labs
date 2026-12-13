@@ -36,6 +36,11 @@ export interface Tasting {
   tikkie_url_discount: string | null;
   bottle_discount_cents: number | null;
   date_hint: string | null;
+  price_to_cents: number | null; // set: the price is an estimate from price_cents to this
+  includes: string | null; // comma list: drinks, snacks, dinner
+  month_from: string | null; // rough timing before there is a date, YYYY-MM
+  month_to: string | null;
+  reg_closed: number; // 1: Bas closed registration by hand
   image_id: number | null; // uploaded in admin, stored in D1
   image_path: string | null; // static file under /beertastings/images
   confirmed_date_id: number | null;
@@ -94,6 +99,7 @@ const SCHEMA = [
     duration_min INTEGER NOT NULL DEFAULT 180,
     brewery_name TEXT, brewery_location TEXT, brewery_info TEXT, brewery_url TEXT, brewery_untappd TEXT,
     tikkie_url TEXT, tikkie_url_discount TEXT, bottle_discount_cents INTEGER, date_hint TEXT,
+    price_to_cents INTEGER, includes TEXT, month_from TEXT, month_to TEXT, reg_closed INTEGER NOT NULL DEFAULT 0,
     image_id INTEGER, image_path TEXT,
     confirmed_date_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT)`,
@@ -146,6 +152,9 @@ async function migrate(db: D1Database) {
   const tcols = (await db.prepare('PRAGMA table_info(tastings)').all<{ name: string }>()).results.map((c) => c.name);
   if (!tcols.includes('image_id')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_id INTEGER').run();
   if (!tcols.includes('image_path')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_path TEXT').run();
+  for (const [col, type] of [['price_to_cents', 'INTEGER'], ['includes', 'TEXT'], ['month_from', 'TEXT'], ['month_to', 'TEXT'], ['reg_closed', 'INTEGER NOT NULL DEFAULT 0']]) {
+    if (!tcols.includes(col)) await db.prepare(`ALTER TABLE tastings ADD COLUMN ${col} ${type}`).run();
+  }
   const ucols = (await db.prepare('PRAGMA table_info(users)').all<{ name: string }>()).results.map((c) => c.name);
   if (!ucols.includes('avatar_id')) await db.prepare('ALTER TABLE users ADD COLUMN avatar_id INTEGER').run();
   if (!ucols.includes('avatar_url')) await db.prepare('ALTER TABLE users ADD COLUMN avatar_url TEXT').run();

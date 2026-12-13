@@ -17,8 +17,8 @@ import {
   type User,
 } from './db';
 import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros } from './util';
-import { statusTag, bottleTag, calendar, imageUrl, PLACEHOLDER, avatar } from './views';
-import { effectiveStatus, hostDates, spotsLeft, defaultTime, isDay, todayLocal, addDays, WEEKDAY_TIME, WEEKEND_TIME } from './state';
+import { stateTags, bottleTag, calendar, imageUrl, PLACEHOLDER, avatar, fmtMonths, priceText, isEstimate, INCLUDES, includesOf, icon } from './views';
+import { effectiveStatus, hostDates, spotsLeft, regState, defaultTime, isDay, isMonth, todayLocal, addDays, STAGE, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { sendMail, emailShell, button, type Mail } from './email';
 import { confirmationMail } from './confirm';
 import { buildIcs } from './ics';
@@ -67,14 +67,14 @@ export async function index(c: Ctx) {
   const group = (state: TastingStatus, intro: string) => {
     const list = withState.filter((t) => t.state === state);
     if (state === 'live') list.sort((a, b) => (a.conf ?? '').localeCompare(b.conf ?? ''));
-    return html`<p class="label">.${state}</p>
+    return html`<p class="label">.${STAGE[state]}</p>
     <p class="muted small" style="margin:-8px 0 16px">${intro}</p>
     ${list.length
       ? html`<div class="scroll"><table>
         <thead><tr><th>tasting</th><th>when</th><th class="c">registered</th><th class="c">on the list</th><th class="c">bottles to check</th></tr></thead>
         <tbody>${list.map(
           (t) => html`<tr><td><a href="${BASE}/admin/t/${t.id}">${t.title}</a></td>
-          <td class="muted">${t.conf ? fmtDateTime(t.conf) : t.date_hint || '·'}</td><td class="c">${t.n}</td>
+          <td class="muted">${t.conf ? fmtDateTime(t.conf) : fmtMonths(t.month_from, t.month_to) || t.date_hint || '·'}${t.reg_closed && t.state !== 'archived' ? html` <span class="tag reg-closed">closed</span>` : ''}</td><td class="c">${t.n}</td>
           <td class="c">${t.state === 'live' || t.state === 'archived' ? `${t.att}${t.capacity ? ` / ${t.capacity}` : ''}` : '·'}</td>
           <td class="c ${t.pending ? 'yes' : 'muted'}">${t.pending || '·'}</td></tr>`,
         )}</tbody></table></div>`
@@ -90,10 +90,10 @@ export async function index(c: Ctx) {
       <a class="btn primary" href="${BASE}/admin/new">new tasting <span class="arr">+</span></a>
     </div>
     ${!c.env.RESEND_API_KEY ? html`<div class="notice warn" style="margin-top:32px">Email is off. Add the RESEND_API_KEY secret in Cloudflare to send login links and confirmations.</div>` : ''}
-    ${group('live', 'Date confirmed. Sign-ups stay open until the tasting is full.')}
+    ${group('live', 'The date is set. Registration stays open until every seat is taken, unless you close it.')}
     ${group('planning', 'Guests register and pick dates.')}
     ${group('concept', 'Guests register interest. No dates yet.')}
-    ${group('archived', 'Past or closed. Only you can see these.')}
+    ${group('archived', 'Past, or archived by you. Only you can see these.')}
     <p class="muted small" style="margin-top:24px">${guests?.n ?? 0} guests with a profile.</p>
 
     <p class="label">.payment</p>
@@ -104,7 +104,7 @@ export async function index(c: Ctx) {
 
     <p class="label">.your calendar</p>
     <div class="box">
-      <p>Subscribe to this link in Google Calendar to see every live tasting, with the guest list.</p>
+      <p>Subscribe to this link in Google Calendar to see every planned tasting, with the guest list.</p>
       <p style="margin-top:12px"><code>${feed}</code></p>
       <p class="muted small" style="margin-top:12px">Google Calendar: other calendars, plus, from URL. Google refreshes subscribed calendars on its own schedule, so changes can take a few hours to show. Keep the link private.</p>
       <form method="post" action="${BASE}/admin/feed/reset" style="margin-top:16px" onsubmit="return confirm('The old link stops working. Continue?')"><button class="btn quiet small" type="submit">make a new link</button></form>
@@ -141,8 +141,8 @@ export async function editForm(c: Ctx, error?: string) {
     <form class="form" method="post" enctype="multipart/form-data" action="${BASE}/admin/${t ? `t/${t.id}/edit` : 'new'}" style="max-width:none;margin-top:32px">
       <div class="split">
         <label class="field"><span>title <span class="req">*</span></span><input type="text" name="title" required maxlength="120" value="${v('title')}"></label>
-        <label class="field"><span>state</span><select name="status">${statuses.map((s) => html`<option value="${s}" ${(t?.status ?? 'concept') === s ? raw('selected') : ''}>${s}</option>`)}</select>
-          <small>Concept: register interest. Planning: register and pick dates. Live: set by confirming a date on the tasting page.</small></label>
+        <label class="field"><span>stage</span><select name="status">${statuses.map((s) => html`<option value="${s}" ${(t?.status ?? 'concept') === s ? raw('selected') : ''}>${STAGE[s]}</option>`)}</select>
+          <small>Idea: register interest. Picking a date: register and pick dates. Planned: set by confirming a date on the tasting page.</small></label>
       </div>
       <label class="field"><span>description</span><textarea name="description" maxlength="3000">${v('description')}</textarea></label>
       <div class="split" style="align-items:start">
@@ -153,14 +153,21 @@ export async function editForm(c: Ctx, error?: string) {
         </div>
       </div>
       <div class="split">
-        <label class="field"><span>price per person (€)</span><input type="text" name="price" inputmode="decimal" value="${t?.price_cents != null ? (t.price_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty shows 'price to follow'"></label>
-        <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${v('capacity')}"><small>When live, the tasting is sold out once this many are on the list.</small></label>
+        <div class="field"><span>price per person (€)</span>
+          <div class="pair"><input type="text" name="price" inputmode="decimal" aria-label="price, or lowest estimate" value="${t?.price_cents != null ? (t.price_cents / 100).toString().replace('.', ',') : ''}" placeholder="30"><i>to</i><input type="text" name="price_to" inputmode="decimal" aria-label="highest estimate" value="${t?.price_to_cents != null ? (t.price_to_cents / 100).toString().replace('.', ',') : ''}" placeholder="40"></div>
+          <small>Fill in both for an estimate, like €30 to €40. Fill in only the first for a fixed price. Guests only get a payment button once the price is fixed.</small></div>
+        <div class="field"><span>included</span>
+          <div class="pair">${INCLUDES.map((k) => html`<label class="check incl"><input type="checkbox" name="includes" value="${k}" ${t && includesOf(t).includes(k) ? raw('checked') : ''}> <span>${icon(k)} ${k}</span></label>`)}</div></div>
+        <label class="field"><span>max people</span><input type="number" name="capacity" min="1" max="200" value="${v('capacity')}"><small>Once the date is set, the tasting is full when this many are on the list.</small></label>
         <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${v('location')}"><small>Only shown to guests on the list.</small></label>
         <label class="field"><span>length in minutes</span><input type="number" name="duration_min" min="30" max="720" step="15" value="${t?.duration_min ?? 180}"></label>
         <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${v('tikkie_url')}" placeholder="Empty uses your default link"><small>Only if this tasting needs a different link, like a Tikkie for the exact amount.</small></label>
         <label class="field"><span>discount for an approved bottle (€)</span><input type="text" name="bottle_discount" inputmode="decimal" value="${t?.bottle_discount_cents != null ? (t.bottle_discount_cents / 100).toString().replace('.', ',') : ''}" placeholder="Empty for no discount"></label>
         <label class="field"><span>payment link with discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${v('tikkie_url_discount')}" placeholder="Empty uses the normal link"><small>Sent to guests whose bottle you approved. The email always states the right amount.</small></label>
-        <label class="field"><span>when, roughly</span><input type="text" name="date_hint" maxlength="80" value="${v('date_hint')}" placeholder="March to April 2027"><small>Shown until there is a date.</small></label>
+        <div class="field"><span>when, roughly</span>
+          <div class="pair"><input type="month" name="month_from" aria-label="from month" value="${v('month_from')}"><i>to</i><input type="month" name="month_to" aria-label="to month" value="${v('month_to')}"></div>
+          <small>Shown until there is a date. Also sets the order on the overview, soonest first.</small></div>
+        <label class="field"><span>when, in words</span><input type="text" name="date_hint" maxlength="80" value="${v('date_hint')}" placeholder="date to follow"><small>Only used when there are no months above.</small></label>
       </div>
 
       <p class="label">.the brewery</p>
@@ -173,7 +180,7 @@ export async function editForm(c: Ctx, error?: string) {
       <label class="field"><span>about the brewery</span><textarea name="brewery_info" maxlength="5000">${v('brewery_info')}</textarea></label>
 
       <p class="label">.dates that work for you</p>
-      <p class="muted small">Tap the days that work for you. In planning, guests can only pick from these. Leave it empty and guests pick any day they like. Weekdays default to ${WEEKDAY_TIME}, weekends to ${WEEKEND_TIME}. Change any time on the right.</p>
+      <p class="muted small">Tap the days that work for you. While picking a date, guests can only pick from these. Leave it empty and guests pick any day they like. Weekdays default to ${WEEKDAY_TIME}, weekends to ${WEEKEND_TIME}. Change any time on the right.</p>
       <div class="split" style="align-items:start">
         <div id="host-cal">${calendar('host_pick', picked, todayLocal(), 9)}</div>
         <div class="rows" id="dates">${dates.map(dateRow)}</div>
@@ -284,6 +291,10 @@ export async function save(c: Ctx) {
     status,
     description: str(f, 'description', 3000) || null,
     price_cents: parseEuros(str(f, 'price')),
+    price_to_cents: parseEuros(str(f, 'price_to')),
+    includes: strs(f, 'includes').filter((k) => (INCLUDES as readonly string[]).includes(k)).join(',') || null,
+    month_from: isMonth(str(f, 'month_from')) ? str(f, 'month_from') : null,
+    month_to: isMonth(str(f, 'month_to')) ? str(f, 'month_to') : null,
     capacity: intOrNull(str(f, 'capacity')),
     location: str(f, 'location', 200) || null,
     duration_min: intOrNull(str(f, 'duration_min')) || 180,
@@ -394,6 +405,17 @@ export async function setStatus(c: Ctx) {
   return redirect(`/admin/t/${t.id}`, 'status');
 }
 
+/** Close or reopen registration by hand. Guests already registered keep their place. */
+export async function setRegistration(c: Ctx) {
+  const db = c.env.DB;
+  const t = await getTasting(db, intParam(c));
+  if (!t) return notFound(c);
+  const f = await c.req.formData();
+  const closed = str(f, 'closed') === '1' ? 1 : 0;
+  await db.prepare("UPDATE tastings SET reg_closed = ?, updated_at = datetime('now') WHERE id = ?").bind(closed, t.id).run();
+  return redirect(`/admin/t/${t.id}`, closed ? 'regclosed' : 'regopened');
+}
+
 export async function reopen(c: Ctx) {
   const db = c.env.DB;
   const t = await getTasting(db, intParam(c));
@@ -451,10 +473,10 @@ export async function tasting(c: Ctx) {
   }
 
   const actions = {
-    concept: html`${statusForm(t, 'planning', 'start planning and email guests', 'primary', true)}<a class="btn small quiet" href="${BASE}/admin/t/${t.id}/confirm">set the date now</a>`,
-    planning: html`<a class="btn small quiet" href="${BASE}/admin/t/${t.id}/confirm">set another date</a>${statusForm(t, 'concept', 'back to concept', 'quiet')}`,
-    live: html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/reopen" onsubmit="return confirm('Back to planning? The date is dropped and guests keep their registrations.')"><button class="btn small quiet" type="submit">change the date</button></form>${statusForm(t, 'archived', 'archive', 'quiet')}`,
-    archived: html`${statusForm(t, 'planning', 'back to planning', 'quiet')}${statusForm(t, 'concept', 'back to concept', 'quiet')}`,
+    concept: html`${statusForm(t, 'planning', 'start picking a date and email guests', 'primary', true)}<a class="btn small quiet" href="${BASE}/admin/t/${t.id}/confirm">set the date now</a>`,
+    planning: html`<a class="btn small quiet" href="${BASE}/admin/t/${t.id}/confirm">set another date</a>${statusForm(t, 'concept', 'back to idea', 'quiet')}`,
+    live: html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/reopen" onsubmit="return confirm('Back to picking a date? The date is dropped and guests keep their registrations.')"><button class="btn small quiet" type="submit">change the date</button></form>${statusForm(t, 'archived', 'archive', 'quiet')}`,
+    archived: html`${statusForm(t, 'planning', 'back to picking a date', 'quiet')}${statusForm(t, 'concept', 'back to idea', 'quiet')}`,
   }[state];
 
   return page(
@@ -464,14 +486,15 @@ export async function tasting(c: Ctx) {
     <p class="mono small muted"><a href="${BASE}/admin" style="text-decoration:none">← admin</a></p>
     <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:24px">
       <h1 class="h2">${t.title}</h1>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:8px">${statusTag(state, state === 'live' && left === 0)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:8px">${stateTags(state, regState(t, state, attending.length))}</div>
     </div>
-    <p class="muted" style="margin-top:8px">${conf ? `${fmtDateTime(conf.starts_at)} · ${attending.length}${t.capacity ? ` of ${t.capacity}` : ''} on the list` : `${regs.length} registered · ${host.length ? `${host.length} dates from you` : t.date_hint || 'no dates yet'}`}${t.price_cents != null ? ` · ${euros(t.price_cents)} pp` : ' · price to follow'}${t.bottle_discount_cents ? ` · ${euros(t.bottle_discount_cents)} off with a bottle` : ''}</p>
+    <p class="muted" style="margin-top:8px">${conf ? `${fmtDateTime(conf.starts_at)} · ${attending.length}${t.capacity ? ` of ${t.capacity}` : ''} on the list` : `${regs.length} registered · ${host.length ? `${host.length} dates from you` : fmtMonths(t.month_from, t.month_to) || t.date_hint || 'no dates yet'}`}${t.price_cents != null ? ` · ${priceText(t)} pp${isEstimate(t) ? ', estimate' : ''}` : ' · price to follow'}${t.bottle_discount_cents ? ` · ${euros(t.bottle_discount_cents)} off with a bottle` : ''}</p>
     <div class="actions" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
       <a class="btn small" href="${BASE}/admin/t/${t.id}/edit">edit</a>
       <a class="btn small quiet" href="${BASE}/t/${t.slug}">view as guest ↗</a>
       <form class="inline" method="post" action="${BASE}/admin/t/${t.id}/test-email"><button class="btn small quiet" type="submit">email me a test confirmation</button></form>
       ${actions}
+      ${state !== 'archived' ? html`<form class="inline" method="post" action="${BASE}/admin/t/${t.id}/registration"><input type="hidden" name="closed" value="${t.reg_closed ? '0' : '1'}"><button class="btn small quiet" type="submit">${t.reg_closed ? 'open registration' : 'close registration'}</button></form>` : ''}
     </div>
 
     ${state === 'planning' ? html`<p class="label">.dates</p>${availability}` : ''}
@@ -569,11 +592,11 @@ export async function confirmForm(c: Ctx) {
         (r) => html`<label class="check"><input type="checkbox" name="reg" value="${r.id}" ${isIn(r) ? raw('checked') : ''}> <span>${r.name} ${startsAt && !isIn(r) ? html`<span class="muted small">(didn't pick this date)</span>` : ''} ${r.bring_bottle ? bottleTag(r) : ''}</span></label>`,
       )}
       </fieldset>` : ''}
-      <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="${pay ? `Empty uses ${pay}` : 'Set your default link in admin first'}"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or the email says the price follows.' : `${euros(t.price_cents)} per person.`}</small></label>
+      <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="${pay ? `Empty uses ${pay}` : 'Set your default link in admin first'}"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or the email says the price follows.' : isEstimate(t) ? `The price is still an estimate, ${priceText(t)}. The email says so and leaves out the payment button. Set one amount in edit first to include it.` : `${euros(t.price_cents)} per person.`}</small></label>
       ${t.bottle_discount_cents ? html`<label class="field"><span>payment link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="Empty uses the normal link"><small>For guests whose bottle you approved.</small></label>` : ''}
       <label class="field"><span>address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}"></label>
       <label class="field"><span>extra note in the email</span><textarea name="extra" maxlength="2000" placeholder="Optional"></textarea></label>
-      <p class="muted small">Everyone ticked gets a confirmation email with the date, address, payment link and a calendar file. The tasting goes live. Others can still sign up until it is full.</p>
+      <p class="muted small">Everyone ticked gets a confirmation email with the date, address, payment link and a calendar file. The tasting becomes planned. Others can still sign up until every seat is taken.</p>
       <div><button class="btn primary" type="submit">confirm and send <span class="arr">↗</span></button></div>
     </form></div>`,
   );

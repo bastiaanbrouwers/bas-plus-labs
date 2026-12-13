@@ -1,5 +1,6 @@
 import { html, raw, safeUrl, paragraphs, Safe } from './html';
 import type { User, Tasting, TastingDate, Bottle, Registration, TastingStatus } from './db';
+import { STAGE, type RegState } from './state';
 import { BASE, fmtDateTime, fmtChip, euros } from './util';
 
 export interface PageCtx {
@@ -15,8 +16,8 @@ const FLASH: Record<string, [string, string?]> = {
   registered: ['You are on the list. I pick a date once everyone has replied and let you know.'],
   interested: ['Noted. I email you as soon as you can pick dates.'],
   joined: ["You're in. The confirmation with the payment link and calendar file is in your inbox."],
-  soldout: ['Sorry, this tasting just filled up.', 'warn'],
-  planning: ['Planning started. Guests can now pick dates.'],
+  soldout: ['Sorry, the last seat just went.', 'warn'],
+  planning: ['Guests can now pick dates.'],
   updated: ['Your registration is updated.'],
   withdrawn: ['You are off the list for this one.'],
   deleted: ['Your profile and registrations are deleted.'],
@@ -27,7 +28,9 @@ const FLASH: Record<string, [string, string?]> = {
   status: ['Status changed.'],
   confirmed: ['Date confirmed. Confirmation emails are out.'],
   emailed: ['Email sent.'],
-  reopened: ['Back to planning. Guests keep their registrations.'],
+  reopened: ['Back to picking a date. Guests keep their registrations.'],
+  regclosed: ['Registration closed. Guests already registered keep their place.'],
+  regopened: ['Registration open again.'],
   mailfail: ['Saved, but the email did not go out. Check the email setup.', 'err'],
   feedreset: ['New calendar link made. Update the subscription in Google Calendar.'],
 };
@@ -62,18 +65,23 @@ ${body}
 </html>`;
 }
 
-export function statusTag(status: TastingStatus, soldOut = false) {
-  if (status === 'live') return soldOut ? html`<span class="tag red">sold out</span>` : html`<span class="tag green">live</span>`;
-  if (status === 'planning') return html`<span class="tag amber">planning</span>`;
-  if (status === 'concept') return html`<span class="tag">concept</span>`;
-  return html`<span class="tag">archived</span>`;
+export function stageTag(status: TastingStatus) {
+  return html`<span class="tag stage-${status}">${STAGE[status]}</span>`;
 }
+
+export function regStateTag(rs: RegState | null) {
+  if (!rs) return '';
+  return html`<span class="tag reg-${rs}">${rs === 'open' ? raw('<i class="pulse"></i>') : ''}${rs}</span>`;
+}
+
+/** Stage and registration side by side, like "planned" "open". */
+export const stateTags = (status: TastingStatus, rs: RegState | null) => html`${stageTag(status)}${regStateTag(rs)}`;
 
 export function regTag(r: Registration | null, status: TastingStatus) {
   if (!r) return '';
-  if (r.status === 'attending') return html`<span class="tag green">you're in</span>`;
+  if (r.status === 'attending') return html`<span class="tag you-in">you're in</span>`;
   if (status === 'live' || status === 'archived') return html`<span class="tag">not on the list</span>`;
-  return html`<span class="tag">registered</span>`;
+  return html`<span class="tag you-reg">registered</span>`;
 }
 
 export function bottleTag(r: Registration) {
@@ -86,7 +94,7 @@ export function bottleTag(r: Registration) {
 export function bottleList(bottles: Bottle[]) {
   if (!bottles.length) return html`<p class="muted">The bottle list follows.</p>`;
   return html`<ul class="bottles">${bottles.map(
-    (b) => html`<li><div><div class="b-name">${b.name}</div><div class="b-meta">${[b.brewery, b.style, b.abv ? `${b.abv.replace(/%$/, '')}%` : ''].filter(Boolean).join(' · ')}</div></div>
+    (b, i) => html`<li style="--i:${i}"><div><div class="b-name">${b.name}</div><div class="b-meta">${[b.brewery, b.style, b.abv ? `${b.abv.replace(/%$/, '')}%` : ''].filter(Boolean).join(' · ')}</div></div>
     ${untappdLink(b)}</li>`,
   )}</ul>`;
 }
@@ -100,20 +108,77 @@ function untappdLink(b: Bottle) {
   return html`<a href="https://untappd.com/search?q=${q}" target="_blank" rel="noopener">find on untappd ↗</a>`;
 }
 
+/** True when the price is a range: an estimate until Bas sets one amount. */
+export const isEstimate = (t: Pick<Tasting, 'price_cents' | 'price_to_cents'>) =>
+  t.price_cents != null && t.price_to_cents != null && t.price_to_cents > t.price_cents;
+
+/** "€30 to €40" or "€85". Null when there is no price yet. */
+export function priceText(t: Pick<Tasting, 'price_cents' | 'price_to_cents'>): string | null {
+  if (t.price_cents == null) return null;
+  return isEstimate(t) ? `${euros(t.price_cents)} to ${euros(t.price_to_cents)}` : euros(t.price_cents);
+}
+
+/** One line for admin and emails. */
 export function priceLine(t: Tasting) {
-  if (t.price_cents === null || t.price_cents === undefined) return '';
-  const d = t.bottle_discount_cents && t.price_cents ? Math.min(t.bottle_discount_cents, t.price_cents) : 0;
-  return d ? `${euros(t.price_cents)} per person, ${euros(t.price_cents - d)} if you bring an approved rare bottle` : `${euros(t.price_cents)} per person`;
+  const p = priceText(t);
+  if (!p) return '';
+  const d = !isEstimate(t) && t.bottle_discount_cents && t.price_cents ? Math.min(t.bottle_discount_cents, t.price_cents) : 0;
+  if (isEstimate(t)) return `${p} per person, estimate`;
+  return d ? `${p} per person, ${euros(t.price_cents! - d)} if you bring an approved rare bottle` : `${p} per person`;
 }
 
 /**
  * What this guest pays: the discount applies once their bottle is approved.
  * The payment link is the tasting's own, or else Bas's default link from admin.
+ * While the price is an estimate there is nothing to pay yet: cents is 0.
  */
 export function priceFor(t: Tasting, r: Pick<Registration, 'bring_bottle' | 'bottle_status'> | null, defaultPay?: string | null) {
-  const p = t.price_cents ?? 0;
+  const estimate = isEstimate(t);
+  const p = estimate ? 0 : (t.price_cents ?? 0);
   const d = r?.bring_bottle && r.bottle_status === 'approved' && t.bottle_discount_cents ? Math.min(t.bottle_discount_cents, p) : 0;
-  return { cents: p - d, discounted: d > 0, tikkie: (d > 0 && t.tikkie_url_discount) || t.tikkie_url || defaultPay || null };
+  return { cents: p - d, discounted: d > 0, estimate, tikkie: (d > 0 && t.tikkie_url_discount) || t.tikkie_url || defaultPay || null };
+}
+
+/* ---------- what's included ---------- */
+
+export const INCLUDES = ['drinks', 'snacks', 'dinner'] as const;
+export type Include = (typeof INCLUDES)[number];
+
+const ICON: Record<Include, string> = {
+  drinks: '<path d="M7.5 3h9c0 5.5-1.6 8.6-4.5 9.4C9.1 11.6 7.5 8.5 7.5 3z"/><path d="M12 12.4V20M8.5 20.5h7"/>',
+  snacks: '<path d="M3 17.5v-4L16 6.5l5 4.5v6.5z"/><circle cx="9" cy="14.5" r="1.1"/><circle cx="15" cy="13" r="1.4"/>',
+  dinner: '<path d="M6.5 3v5.5a2 2 0 0 0 4 0V3M8.5 3v18"/><path d="M17.5 21V3c-2.2 1.6-3 4.6-3 8.5h3"/>',
+};
+
+export const icon = (k: Include) =>
+  raw(`<svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`);
+
+export function includesOf(t: Pick<Tasting, 'includes'>): Include[] {
+  const set = new Set((t.includes ?? '').split(',').map((x) => x.trim()));
+  return INCLUDES.filter((k) => set.has(k));
+}
+
+export function includesList(t: Pick<Tasting, 'includes'>) {
+  const inc = includesOf(t);
+  if (!inc.length) return '';
+  return html`<span class="inc">${inc.map((k) => html`<span class="inc-i" title="${k}">${icon(k)}<span class="w">${k}</span></span>`)}</span>`;
+}
+
+/* ---------- key facts ---------- */
+
+/**
+ * When, price, what's included and seats, each with its own label so they stand apart
+ * from the body copy. Used on the overview cards and on the tasting page.
+ */
+export function facts(t: Tasting, dates: TastingDate[], status: TastingStatus, left: number, opts: { seats?: boolean } = {}) {
+  const p = priceText(t);
+  const inc = includesOf(t);
+  return html`<dl class="facts">
+    <div class="f"><dt>when</dt><dd>${whenLine(t, dates)}</dd></div>
+    <div class="f f-price"><dt>per person</dt><dd>${p ? html`<b>${p}</b>${isEstimate(t) ? html`<small>estimate</small>` : ''}` : html`<span class="soft">to follow</span>`}</dd></div>
+    ${inc.length ? html`<div class="f"><dt>included</dt><dd>${includesList(t)}</dd></div>` : ''}
+    ${opts.seats && t.capacity ? html`<div class="f"><dt>seats</dt><dd>${status === 'live' ? `${left} of ${t.capacity} left` : `max ${t.capacity}`}</dd></div>` : ''}
+  </dl>`;
 }
 
 export const PLACEHOLDER = `${BASE}/images/placeholder.jpg`;
@@ -139,26 +204,89 @@ export function imageUrl(t: Pick<Tasting, 'image_id' | 'image_path'>) {
   return PLACEHOLDER;
 }
 
-export function breweryBlock(t: Tasting) {
-  if (!t.brewery_name && !t.brewery_info) return '';
-  return html`<details><summary>about ${t.brewery_name || 'the brewery'}</summary><div class="stack">
-    ${t.brewery_location ? html`<p class="mono small muted">${t.brewery_location}</p>` : ''}
-    <div class="prose">${paragraphs(t.brewery_info)}</div>
-    <p class="small">
-      ${safeUrl(t.brewery_url) ? html`<a href="${safeUrl(t.brewery_url)}" target="_blank" rel="noopener">website ↗</a>&nbsp;&nbsp;&nbsp;` : ''}
-      ${safeUrl(t.brewery_untappd) ? html`<a href="${safeUrl(t.brewery_untappd)}" target="_blank" rel="noopener">untappd ↗</a>` : ''}
-    </p>
-  </div></details>`;
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "February to March 2027", "December 2026 to January 2027" or "March 2027". */
+export function fmtMonths(from: string | null, to: string | null): string | null {
+  if (!from) return null;
+  const [fy, fm] = from.split('-').map(Number);
+  const name = (m: number) => MONTHS[m - 1];
+  if (!to || to <= from) return `${name(fm)} ${fy}`;
+  const [ty, tm] = to.split('-').map(Number);
+  return fy === ty ? `${name(fm)} to ${name(tm)} ${fy}` : `${name(fm)} ${fy} to ${name(tm)} ${ty}`;
 }
 
 export function whenLine(t: Tasting, dates: TastingDate[]) {
   const conf = t.confirmed_date_id ? dates.find((d) => d.id === t.confirmed_date_id) : null;
   if (conf) return fmtDateTime(conf.starts_at);
+  const rough = fmtMonths(t.month_from, t.month_to) || t.date_hint;
   const host = dates.filter((d) => d.kind === 'host');
-  if (t.status === 'planning' && host.length) return `${host.length} possible ${host.length === 1 ? 'date' : 'dates'}${t.date_hint ? `, ${t.date_hint}` : ''}`;
-  if (t.status === 'planning') return t.date_hint ? `${t.date_hint}, pick the days that work` : 'pick the days that work';
-  return t.date_hint || 'dates to follow';
+  if (t.status === 'planning' && host.length) return `${host.length} possible ${host.length === 1 ? 'date' : 'dates'}${rough ? `, ${rough}` : ''}`;
+  if (t.status === 'planning') return rough ? `${rough}, pick your days` : 'pick your days';
+  return rough || 'dates to follow';
 }
+
+const ARROW = raw('<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>');
+
+/**
+ * Two tiles that open overlays: one about the brewery, one with the bottles.
+ * Slide up from the bottom on phones, in from the right on wider screens.
+ */
+export function infoTiles(t: Tasting, bottles: Bottle[]) {
+  const hasBrewery = !!(t.brewery_name || t.brewery_info);
+  const linked = bottles.filter((b) => safeUrl(b.untappd_url)).length;
+  const tbc = bottles.filter((b) => /to be announced|more from|six more/i.test(b.name)).length;
+  const n = bottles.length - tbc;
+  return html`<div class="tiles${hasBrewery ? '' : ' one'}">
+    ${hasBrewery ? html`<button type="button" class="tile tile-dark" data-sheet="sheet-about">
+      <span class="tile-label">.about</span>
+      <span class="tile-title">${t.brewery_name || 'the brewery'}</span>
+      <span class="tile-sub">${t.brewery_location || 'the story behind the bottles'}</span>
+      <span class="tile-arr">${ARROW}</span>
+    </button>` : ''}
+    <button type="button" class="tile tile-green" data-sheet="sheet-bottles">
+      <span class="tile-label">.the bottles</span>
+      <span class="tile-title">${bottles.length ? `${n} ${n === 1 ? 'bottle' : 'bottles'}${tbc ? ' and more' : ''}` : 'list to follow'}</span>
+      <span class="tile-sub">${linked ? `${linked} with an Untappd link` : 'what we open on the night'}</span>
+      <span class="tile-arr">${ARROW}</span>
+    </button>
+  </div>
+  ${hasBrewery ? sheet('sheet-about', '.about', html`
+    <h2 class="h2">${t.brewery_name || 'the brewery'}</h2>
+    ${t.brewery_location ? html`<p class="sheet-where">${t.brewery_location}</p>` : ''}
+    <div class="prose">${paragraphs(t.brewery_info)}</div>
+    <div class="sheet-links">
+      ${safeUrl(t.brewery_url) ? html`<a class="btn" href="${safeUrl(t.brewery_url)}" target="_blank" rel="noopener">website <span class="arr">↗</span></a>` : ''}
+      ${safeUrl(t.brewery_untappd) ? html`<a class="btn quiet" href="${safeUrl(t.brewery_untappd)}" target="_blank" rel="noopener">untappd <span class="arr">↗</span></a>` : ''}
+    </div>`) : ''}
+  ${sheet('sheet-bottles', '.the bottles', html`<h2 class="h2">${t.brewery_name ? `${n} from ${t.brewery_name}` : `${n} named${tbc ? ', more on the night' : ''}`}</h2>${bottleList(bottles)}`)}
+  ${SHEET_SCRIPT}`;
+}
+
+function sheet(id: string, label: string, body: Safe) {
+  return html`<dialog class="sheet" id="${id}" aria-labelledby="${id}-l">
+    <div class="sheet-in">
+      <div class="sheet-head"><span class="sheet-label" id="${id}-l">${label}</span><button type="button" class="sheet-x" data-close aria-label="close">×</button></div>
+      <div class="sheet-body">${body}</div>
+    </div>
+  </dialog>`;
+}
+
+const SHEET_SCRIPT = raw(`<script>
+(() => {
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const open = (d) => { d.showModal(); requestAnimationFrame(() => requestAnimationFrame(() => d.classList.add('in'))); };
+  const shut = (d) => { d.classList.remove('in'); setTimeout(() => d.close(), still ? 0 : 320); };
+  document.addEventListener('click', (e) => {
+    const o = e.target.closest('[data-sheet]');
+    if (o) return open(document.getElementById(o.dataset.sheet));
+    const x = e.target.closest('[data-close]');
+    if (x) return shut(x.closest('dialog'));
+    if (e.target.matches && e.target.matches('dialog.sheet')) shut(e.target);
+  });
+  document.querySelectorAll('dialog.sheet').forEach((d) => d.addEventListener('cancel', (e) => { e.preventDefault(); shut(d); }));
+})();
+</script>`);
 
 /**
  * Month calendar of day checkboxes. Guests tick the days they can make.

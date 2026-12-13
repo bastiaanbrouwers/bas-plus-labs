@@ -38,6 +38,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/admin\/t\/(\d+)\/confirm$/, admin.confirmForm],
   ['POST', /^\/admin\/t\/(\d+)\/confirm$/, admin.confirm],
   ['POST', /^\/admin\/t\/(\d+)\/reopen$/, admin.reopen],
+  ['POST', /^\/admin\/t\/(\d+)\/registration$/, admin.setRegistration],
   ['POST', /^\/admin\/t\/(\d+)\/email$/, admin.email],
   ['POST', /^\/admin\/r\/(\d+)\/bottle$/, admin.bottle],
   ['POST', /^\/admin\/r\/(\d+)\/attend$/, admin.attend],

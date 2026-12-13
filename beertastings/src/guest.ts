@@ -18,9 +18,9 @@ import {
   type User,
 } from './db';
 import { BASE, randomToken, sha256, isEmail, str, strs, fmtDateTime, euros } from './util';
-import { effectiveStatus, hostDates, spotsLeft, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME } from './state';
+import { effectiveStatus, hostDates, spotsLeft, regState, sortKey, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME, type RegState } from './state';
 import { confirmationMail, tastingIcs } from './confirm';
-import { statusTag, regTag, bottleTag, bottleList, breweryBlock, whenLine, chips, calendar, priceLine, priceFor, imageUrl, avatar } from './views';
+import { stateTags, stageTag, regStateTag, regTag, bottleTag, facts, infoTiles, fmtMonths, chips, calendar, priceText, priceFor, isEstimate, imageUrl, avatar } from './views';
 import { sendMail, emailShell, button } from './email';
 
 const DAY = 86400000;
@@ -37,48 +37,37 @@ function needUser(c: Ctx): Response | null {
 
 export async function list(c: Ctx) {
   const db = c.env.DB;
-  const tastings = (await db.prepare("SELECT * FROM tastings WHERE status IN ('concept','planning','live') ORDER BY id DESC").all<Tasting>()).results;
+  const tastings = (await db.prepare("SELECT * FROM tastings WHERE status IN ('concept','planning','live')").all<Tasting>()).results;
   const ids = tastings.map((t) => t.id);
   const inList = ids.length ? ids.join(',') : '0';
-  const [dates, bottles, regs, counts] = await Promise.all([
+  const [dates, regs, counts] = await Promise.all([
     db.prepare(`SELECT * FROM tasting_dates WHERE tasting_id IN (${inList}) ORDER BY starts_at`).all<TastingDate>(),
-    db.prepare(`SELECT * FROM bottles WHERE tasting_id IN (${inList}) ORDER BY sort, id`).all<Bottle>(),
     c.user ? db.prepare('SELECT * FROM registrations WHERE user_id = ?').bind(c.user.id).all<Registration>() : Promise.resolve({ results: [] as Registration[] }),
     db.prepare(`SELECT tasting_id, COUNT(*) AS n FROM registrations WHERE status = 'attending' AND tasting_id IN (${inList}) GROUP BY tasting_id`).all<{ tasting_id: number; n: number }>(),
   ]);
   const datesOf = (id: number) => dates.results.filter((d) => d.tasting_id === id);
   const confOf = (t: Tasting) => datesOf(t.id).find((d) => d.id === t.confirmed_date_id) ?? null;
   const attendingOf = (t: Tasting) => counts.results.find((x) => x.tasting_id === t.id)?.n ?? 0;
-  const order = { live: 0, planning: 1, concept: 2, archived: 3 };
   const visible = tastings
-    .filter((t) => effectiveStatus(t, confOf(t)) !== 'archived')
-    .sort((a, b) => order[a.status] - order[b.status] || (confOf(a)?.starts_at ?? '').localeCompare(confOf(b)?.starts_at ?? ''));
+    .map((t) => ({ t, status: effectiveStatus(t, confOf(t)) }))
+    .filter((x) => x.status !== 'archived')
+    .sort((a, b) => sortKey(a.t, a.status, confOf(a.t)).localeCompare(sortKey(b.t, b.status, confOf(b.t))));
 
-  const card = (t: Tasting) => {
+  const item = ({ t, status }: { t: Tasting; status: Tasting['status'] }, i: number) => {
     const r = regs.results.find((x) => x.tasting_id === t.id) ?? null;
-    const b = bottles.results.filter((x) => x.tasting_id === t.id);
-    const soldOut = t.status === 'live' && spotsLeft(t, attendingOf(t)) === 0;
-    const cta = !r || (t.status === 'live' && r.status !== 'attending' && !soldOut) ? CTA[t.status] : null;
-    return html`<article class="card">
-      <a class="card-img" href="${BASE}/t/${t.slug}" tabindex="-1" aria-hidden="true"><img src="${imageUrl(t)}" alt="" loading="lazy"></a>
-      <div class="row">
-        <div>
-          <h2 class="h3"><a href="${BASE}/t/${t.slug}" style="text-decoration:none">${t.title}</a></h2>
-          ${t.brewery_name ? html`<p class="muted">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">${statusTag(t.status, soldOut)}${regTag(r, t.status)}</div>
-      </div>
-      <div class="meta">
-        <span>${whenLine(t, datesOf(t.id))}</span>
-        <span>${t.price_cents !== null ? priceLine(t) : 'price to follow'}</span>
-        ${t.capacity ? html`<span>${t.status === 'live' ? `${spotsLeft(t, attendingOf(t))} of ${t.capacity} spots left` : `max ${t.capacity} people`}</span>` : ''}
-        <span>${bottleCount(b)}</span>
-      </div>
-      ${t.description ? html`<div class="prose" style="margin-top:16px">${paragraphs(t.description)}</div>` : ''}
-      ${breweryBlock(t)}
-      <details><summary>the bottles</summary><div>${bottleList(b)}</div></details>
-      <div class="actions"><a class="btn ${cta && !soldOut ? 'primary' : ''}" href="${BASE}/t/${t.slug}">${cta && !soldOut ? cta : 'view'} <span class="arr">↗</span></a></div>
-    </article>`;
+    const left = spotsLeft(t, attendingOf(t));
+    const rs = regState(t, status, attendingOf(t));
+    const cta = ctaFor(status, rs, r);
+    return html`<a class="item" href="${BASE}/t/${t.slug}" style="--i:${i}">
+      <span class="item-img"><img src="${imageUrl(t)}" alt="" loading="lazy"></span>
+      <span class="item-body">
+        <span class="tags">${stateTags(status, rs)}${regTag(r, status)}</span>
+        <span class="item-title">${t.title}</span>
+        ${t.brewery_name ? html`<span class="item-sub">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</span>` : ''}
+        ${facts(t, datesOf(t.id), status, left, { seats: status === 'live' })}
+      </span>
+      <span class="item-cta"><span class="btn ${cta.primary ? 'primary' : 'quiet'}">${cta.label} <span class="arr">↗</span></span></span>
+    </a>`;
   };
 
   return page(
@@ -87,19 +76,24 @@ export async function list(c: Ctx) {
     html`
     <h1 class="h1">beer tastings</h1>
     <p class="lede">Small tastings at home with bottles from my cellar. Register for the ones you like, pick the dates that work, and I set the date most people can make.</p>
+    <div class="legend">
+      <div><span class="legend-t">where it stands</span><span class="tags">${stageTag('concept')}${stageTag('planning')}${stageTag('live')}</span></div>
+      <div><span class="legend-t">can you still join</span><span class="tags">${regStateTag('open')}${regStateTag('full')}${regStateTag('closed')}</span></div>
+    </div>
     <p class="label">.upcoming</p>
-    ${visible.length ? html`<div class="cards">${visible.map(card)}</div>` : html`<p class="muted">Nothing planned right now. Check back soon.</p>`}
+    ${visible.length ? html`<div class="items">${visible.map(item)}</div>` : html`<p class="muted">Nothing planned right now. Check back soon.</p>`}
   `,
   );
 }
 
-const CTA: Record<string, string> = { concept: 'register interest', planning: 'register', live: 'sign up' };
+const CTA: Record<string, string> = { concept: 'register interest', planning: 'pick your dates', live: 'sign up' };
 
-function bottleCount(b: Bottle[]) {
-  const tbc = b.filter((x) => /to be announced|more from|six more/i.test(x.name)).length;
-  const n = b.length - tbc;
-  if (!b.length) return 'bottle list to follow';
-  return `${n} ${n === 1 ? 'bottle' : 'bottles'}${tbc ? ' and more to follow' : ''}`;
+/** The button on a card: what this guest can do next. */
+function ctaFor(status: Tasting['status'], rs: RegState | null, r: Registration | null): { label: string; primary: boolean } {
+  if (r?.status === 'attending') return { label: 'your spot', primary: false };
+  if (rs !== 'open') return { label: 'view', primary: false };
+  if (r && status !== 'live') return { label: 'view your registration', primary: false };
+  return { label: CTA[status], primary: true };
 }
 
 /* ---------- tasting page ---------- */
@@ -119,7 +113,7 @@ export async function tastingPage(c: Ctx) {
   const r = c.user ? await getRegistration(db, t.id, c.user.id) : null;
   const defaultPay = await getSetting(db, 'pay_link');
   const left = spotsLeft(t, att?.n ?? 0);
-  const soldOut = status === 'live' && left === 0;
+  const rs = regState(t, status, att?.n ?? 0);
   const loginCta = (label: string) =>
     html`<div class="box"><p>Log in to ${label}. No password. You get a link by email.</p>
       <div class="actions" style="margin-top:16px"><a class="btn primary" href="${BASE}/login?next=${encodeURIComponent(`${BASE}/t/${t.slug}`)}">log in or sign up <span class="arr">↗</span></a></div></div>`;
@@ -127,31 +121,32 @@ export async function tastingPage(c: Ctx) {
   let label = '';
   let panel;
   if (status === 'archived') {
-    label = 'archived';
-    panel = html`<div class="notice">Archived. Only you can see this page.${conf ? html` It took place on ${fmtDateTime(conf.starts_at)}.` : ''}</div>`;
+    label = 'past';
+    panel = html`<div class="notice">This tasting is in the past. Only you can see this page.${conf ? html` It took place on ${fmtDateTime(conf.starts_at)}.` : ''}</div>`;
+  } else if (r?.status === 'attending' && status === 'live') {
+    label = 'your spot';
+    panel = attendingPanel(t, conf!, r, defaultPay);
+  } else if (rs === 'full') {
+    label = 'full';
+    panel = html`<div class="box"><p>The date is set for <b>${fmtDateTime(conf!.starts_at)}</b> and every seat is taken.</p></div>`;
+  } else if (rs === 'closed' && !r) {
+    label = 'closed';
+    panel = html`<div class="box"><p>Registration for this tasting is closed.</p></div>`;
   } else if (status === 'live') {
-    if (r?.status === 'attending') {
-      label = 'your spot';
-      panel = attendingPanel(t, conf!, r, defaultPay);
-    } else if (soldOut) {
-      label = 'sold out';
-      panel = html`<div class="box"><p>The date is set for <b>${fmtDateTime(conf!.starts_at)}</b> and this tasting is sold out.</p></div>`;
-    } else {
-      label = 'sign up';
-      panel = c.user
-        ? html`<p style="margin-bottom:24px">The date is set for <b>${fmtDateTime(conf!.starts_at)}</b>.${t.capacity ? ` ${left} of ${t.capacity} spots left.` : ''} Sign up and you get the payment link and calendar file right away.</p>${registerForm(t, 'live', dates, r, new Set(), new Set())}`
-        : loginCta('sign up');
-    }
+    label = 'sign up';
+    panel = c.user
+      ? html`<p style="margin-bottom:24px">The date is set for <b>${fmtDateTime(conf!.starts_at)}</b>.${t.capacity ? ` ${left} of ${t.capacity} seats left.` : ''} Sign up and you get the payment details and calendar file right away.</p>${registerForm(t, 'live', dates, r, new Set(), new Set())}`
+      : loginCta('sign up');
   } else if (status === 'planning') {
-    label = 'register';
-    if (!c.user) panel = loginCta('register');
+    label = r ? 'your registration' : 'pick your dates';
+    if (!c.user) panel = loginCta('pick your dates');
     else {
       const avail = new Set(r ? await getAvailability(db, r.id) : []);
       const days = new Set(r ? await getFreeDays(db, r.id) : []);
       panel = registerForm(t, 'planning', dates, r, avail, days);
     }
   } else {
-    label = 'register interest';
+    label = r ? 'your registration' : 'register interest';
     panel = c.user ? registerForm(t, 'concept', dates, r, new Set(), new Set()) : loginCta('register your interest');
   }
 
@@ -159,29 +154,19 @@ export async function tastingPage(c: Ctx) {
     c,
     t.title,
     html`
-    <p class="mono small muted"><a href="${c.isAdmin && status === 'archived' ? `${BASE}/admin` : BASE}" style="text-decoration:none">← ${c.isAdmin && status === 'archived' ? 'admin' : 'all tastings'}</a></p>
-    <div class="row" style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:24px">
-      <h1 class="h1">${t.title}</h1>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;padding-top:12px">${statusTag(status, soldOut)}${regTag(r, status)}${r ? bottleTag(r) : ''}</div>
-    </div>
+    <p class="back"><a href="${c.isAdmin && status === 'archived' ? `${BASE}/admin` : BASE}">← ${c.isAdmin && status === 'archived' ? 'admin' : 'all tastings'}</a></p>
+    <div class="tags" style="margin-top:24px">${stateTags(status, rs)}${regTag(r, status)}${r ? bottleTag(r) : ''}</div>
+    <h1 class="h1" style="margin-top:16px">${t.title}</h1>
     ${t.brewery_name ? html`<p class="lede" style="margin-top:8px">${t.brewery_name}${t.brewery_location ? ` · ${t.brewery_location}` : ''}</p>` : ''}
     <figure class="hero"><img src="${imageUrl(t)}" alt="${t.title}"></figure>
-    <dl class="kv" style="margin-top:40px">
-      <dt>when</dt><dd>${whenLine(t, dates)}</dd>
-      <dt>price</dt><dd>${t.price_cents !== null ? priceLine(t) : html`<span class="muted">to follow</span>`}</dd>
-      ${t.capacity ? html`<dt>seats</dt><dd>${status === 'live' ? `${left} of ${t.capacity} left` : `max ${t.capacity} people`}</dd>` : ''}
-      <dt>where</dt><dd>${r?.status === 'attending' && t.location ? t.location : html`<span class="muted">shared with confirmed guests</span>`}</dd>
-    </dl>
-    ${t.description ? html`<div class="prose" style="margin-top:32px;max-width:720px">${paragraphs(t.description)}</div>` : ''}
+    <div class="facts-box">${facts(t, dates, status, left, { seats: true })}
+      ${!isEstimate(t) && t.bottle_discount_cents && t.price_cents ? html`<p class="facts-note">${euros(Math.min(t.bottle_discount_cents, t.price_cents))} off if you bring a rare bottle I approve.</p>` : ''}
+      ${isEstimate(t) ? html`<p class="facts-note">An estimate. The final price depends on how many people join, and comes with the confirmation.</p>` : ''}
+    </div>
+    ${infoTiles(t, bottles)}
+    ${t.description ? html`<div class="prose" style="margin-top:40px;max-width:720px">${paragraphs(t.description)}</div>` : ''}
     <p class="label">.${label}</p>
     ${panel}
-    ${t.brewery_name || t.brewery_info ? html`<p class="label">.the brewery</p><div class="prose" style="max-width:720px">${paragraphs(t.brewery_info)}</div>
-      <p class="small" style="margin-top:16px">
-        ${safeUrl(t.brewery_url) ? html`<a href="${safeUrl(t.brewery_url)}" target="_blank" rel="noopener">website ↗</a>&nbsp;&nbsp;&nbsp;` : ''}
-        ${safeUrl(t.brewery_untappd) ? html`<a href="${safeUrl(t.brewery_untappd)}" target="_blank" rel="noopener">untappd ↗</a>` : ''}
-      </p>` : ''}
-    <p class="label">.the bottles</p>
-    <div style="max-width:720px">${bottleList(bottles)}</div>
   `,
   );
 }
@@ -192,7 +177,7 @@ function attendingPanel(t: Tasting, conf: TastingDate, r: Registration, defaultP
     <dl class="kv">
       <dt>date</dt><dd><b>${fmtDateTime(conf.starts_at)}</b></dd>
       ${t.location ? html`<dt>address</dt><dd>${t.location}</dd>` : ''}
-      <dt>pay</dt><dd>${pay.cents ? html`${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay now ↗</a>` : html` <span class="muted">(payment link follows)</span>`}` : html`<span class="muted">price and payment link follow</span>`}</dd>
+      <dt>pay</dt><dd>${pay.estimate ? html`about ${priceText(t)} <span class="muted">(final amount and payment link follow)</span>` : pay.cents ? html`${euros(pay.cents)}${pay.discounted ? html` <span class="muted">(bottle discount)</span>` : ''}${safeUrl(pay.tikkie) ? html` · <a href="${safeUrl(pay.tikkie)}" target="_blank" rel="noopener" style="color:var(--green)">pay now ↗</a>` : html` <span class="muted">(payment link follows)</span>`}` : html`<span class="muted">price and payment link follow</span>`}</dd>
       ${r.bring_bottle ? html`<dt>your bottle</dt><dd>${r.bottle_text || 'to be decided'} ${bottleTag(r)}</dd>` : ''}
     </dl>
     <div class="actions" style="margin-top:24px"><a class="btn primary" href="${BASE}/t/${t.slug}/event.ics">add to calendar <span class="arr">↓</span></a></div>
@@ -207,7 +192,8 @@ function registerForm(t: Tasting, phase: Phase, dates: TastingDate[], r: Registr
   const named = !!r?.bottle_text;
   let dateBlock;
   if (phase === 'concept') {
-    dateBlock = html`<div class="notice" style="margin:0">Dates aren't set yet${t.date_hint ? html`. Planned for ${t.date_hint}` : ''}. Register your interest and I email you when you can pick dates.</div>`;
+    const rough = fmtMonths(t.month_from, t.month_to) || t.date_hint;
+    dateBlock = html`<div class="notice" style="margin:0">Dates aren't set yet${rough ? html`. Planned for ${rough}` : ''}. Register your interest and I email you when you can pick dates.</div>`;
   } else if (phase === 'planning' && host.length) {
     dateBlock = html`<fieldset>
       <legend>which of these dates work for you <span class="req">*</span></legend>
@@ -221,7 +207,7 @@ function registerForm(t: Tasting, phase: Phase, dates: TastingDate[], r: Registr
       <p class="cal-note">Weekdays start around ${WEEKDAY_TIME}. Weekends start around ${WEEKEND_TIME}, with food. Tick every day you can make.</p>
     </fieldset>`;
   } else dateBlock = '';
-  const submit = r ? (phase === 'live' ? 'sign up' : 'update my registration') : CTA[phase];
+  const submit = r ? (phase === 'live' ? 'sign up' : 'update my registration') : phase === 'planning' ? 'register' : CTA[phase];
   return html`<form class="form" method="post" action="${BASE}/t/${t.slug}/register">
     ${dateBlock}
     <fieldset>
@@ -252,6 +238,8 @@ export async function register(c: Ctx) {
   if (status === 'archived') return redirect(`/t/${t.slug}`, 'closed');
   const f = await c.req.formData();
   const existing = await getRegistration(db, t.id, c.user!.id);
+  // Closed: people already registered can still update, nobody new gets in.
+  if (t.reg_closed && (!existing || (status === 'live' && existing.status !== 'attending'))) return redirect(`/t/${t.slug}`, 'closed');
 
   // Dates: only in planning. Bas's dates if he set any, otherwise free days.
   const host = hostDates(dates);
