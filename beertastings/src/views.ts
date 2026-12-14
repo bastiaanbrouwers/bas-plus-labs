@@ -223,7 +223,11 @@ export function whenLine(t: Tasting, dates: TastingDate[]) {
   if (conf) return fmtDateTime(conf.starts_at);
   const rough = fmtMonths(t.month_from, t.month_to) || t.date_hint;
   const host = dates.filter((d) => d.kind === 'host');
-  if (t.status === 'planning' && host.length) return `${host.length} possible ${host.length === 1 ? 'date' : 'dates'}${rough ? `, ${rough}` : ''}`;
+  if (t.status === 'planning' && host.length) {
+    // The span of Bas's actual dates, not the rough months, since the dates can run wider.
+    const span = fmtMonths(host[0].starts_at.slice(0, 7), host[host.length - 1].starts_at.slice(0, 7));
+    return `${host.length} possible ${host.length === 1 ? 'date' : 'dates'}, ${span}`;
+  }
   if (t.status === 'planning') return rough ? `${rough}, pick your days` : 'pick your days';
   return rough || 'dates to follow';
 }
@@ -329,6 +333,60 @@ export function calendar(name: string, selected: Set<string>, from: string, mont
       if (e.target.closest('.cal-next')) { i = Math.min(ms.length - 1, i + 1); show(); }
     });
     cal.classList.add('js'); show();
+  })();
+  </script>`;
+}
+
+/**
+ * Bas's dates as month grids. Only his dates can be ticked, each shows its start time.
+ * Every month is visible at once, with shortcuts for all weekends, all evenings or none.
+ */
+export function dateCalendar(dates: TastingDate[], checked: Set<number>) {
+  if (!dates.length) return '';
+  const byDay = new Map<string, TastingDate>();
+  for (const d of dates) if (!byDay.has(d.starts_at.slice(0, 10))) byDay.set(d.starts_at.slice(0, 10), d);
+  const first = dates[0].starts_at.slice(0, 7);
+  const last = dates[dates.length - 1].starts_at.slice(0, 7);
+  const months: Safe[] = [];
+  let [y, m] = first.split('-').map(Number);
+  for (let guard = 0; guard < 24; guard++) {
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    if (key > last) break;
+    const start = new Date(Date.UTC(y, m - 1, 1));
+    const label = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(start).toLowerCase();
+    const lead = (start.getUTCDay() + 6) % 7;
+    const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const cells: Safe[] = [];
+    for (let i = 0; i < lead; i++) cells.push(html`<span></span>`);
+    for (let day = 1; day <= days; day++) {
+      const iso = `${key}-${String(day).padStart(2, '0')}`;
+      const d = byDay.get(iso);
+      if (!d) { cells.push(html`<span class="dc-day off">${day}</span>`); continue; }
+      const time = d.starts_at.slice(11, 16);
+      const kind = Number(time.slice(0, 2)) >= 17 ? 'eve' : 'day';
+      cells.push(html`<label class="dc-day ${kind}"><input type="checkbox" name="dates" value="${d.id}" ${checked.has(d.id) ? raw('checked') : ''}><span><b>${day}</b><i>${time}</i></span></label>`);
+    }
+    months.push(html`<div class="dc-month"><b class="dc-label">${label}</b><div class="cal-grid"><i>mo</i><i>tu</i><i>we</i><i>th</i><i>fr</i><i>sa</i><i>su</i>${cells}</div></div>`);
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  return html`<div class="dc" data-dc>
+    <div class="dc-bar"><span class="dc-count" aria-live="polite"></span>
+      <span class="dc-quick"><button type="button" class="btn small quiet" data-pick="day">all afternoons</button><button type="button" class="btn small quiet" data-pick="eve">all evenings</button><button type="button" class="btn small quiet" data-pick="none">clear</button></span></div>
+    <div class="dc-months">${months}</div>
+  </div>
+  <script>
+  (() => {
+    const dc = document.currentScript.previousElementSibling;
+    const boxes = [...dc.querySelectorAll('input[name=dates]')];
+    const count = dc.querySelector('.dc-count');
+    const upd = () => { const n = boxes.filter((b) => b.checked).length; count.textContent = n ? n + ' of ' + boxes.length + ' picked' : boxes.length + ' dates to choose from'; };
+    dc.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pick]'); if (!b) return;
+      const k = b.dataset.pick;
+      boxes.forEach((x) => { if (k === 'none') x.checked = false; else if (x.closest('.dc-day').classList.contains(k)) x.checked = true; });
+      upd();
+    });
+    dc.addEventListener('change', upd); upd();
   })();
   </script>`;
 }

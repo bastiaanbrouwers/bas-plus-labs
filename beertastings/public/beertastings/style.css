@@ -349,3 +349,35 @@ label.cal-day:has(input:focus-visible) { outline: 2px solid var(--green); outlin
 .google svg { width: 18px; height: 18px; }
 .or { display: flex; align-items: center; gap: 16px; color: var(--ink-60); font-family: var(--mono); font-weight: 300; font-size: 14px; margin: 32px 0; max-width: 640px; }
 .or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--ink-20); }
+
+/* Bas's dates as month grids: only his dates can be ticked. */
+.dc-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 8px 0 12px; }
+.dc-count { font-family: var(--mono); font-weight: 300; font-size: 14px; }
+.dc-quick { display: flex; gap: 6px; flex-wrap: wrap; }
+.dc-months { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.dc-month { background: var(--surface); border: 1px solid var(--ink-10); border-radius: 10px; padding: 14px; }
+.dc-label { display: block; font-weight: 500; margin-bottom: 10px; }
+.dc-day { position: relative; aspect-ratio: 1; display: grid; place-items: center; border-radius: 6px; font-size: 14px; }
+.dc-day.off { color: var(--ink-20); }
+label.dc-day { cursor: pointer; border: 1px solid var(--ink-20); background: var(--surface); transition: background .15s, border-color .15s, transform .15s var(--ease); }
+label.dc-day.day { background: #fff6dc; }
+label.dc-day.eve { background: #eceaf6; }
+label.dc-day:hover { border-color: var(--ink); }
+label.dc-day:active { transform: scale(.94); }
+.dc-day input { position: absolute; opacity: 0; pointer-events: none; }
+.dc-day span { display: grid; place-items: center; line-height: 1.05; }
+.dc-day b { font-weight: 500; }
+.dc-day i { font-style: normal; font-family: var(--mono); font-weight: 300; font-size: 10px; color: var(--ink-60); }
+label.dc-day:has(input:checked) { background: var(--green-fill); border-color: var(--ink); }
+label.dc-day:has(input:checked) i { color: #000; }
+label.dc-day:has(input:focus-visible) { outline: 2px solid var(--green); outline-offset: 2px; }
+
+/* Admin: dates ranked by how many can make them */
+table.rank td { vertical-align: middle; }
+.rank-n { position: relative; min-width: 120px; white-space: nowrap; }
+.rank-bar { position: absolute; left: 8px; top: 50%; height: 22px; margin-top: -11px; width: calc(var(--w) * .9); background: var(--green-fill); opacity: .45; border-radius: 3px; z-index: 0; }
+.rank-n b, .rank-n span:not(.rank-bar) { position: relative; z-index: 1; }
+details.more { margin-top: 8px; }
+.nowrap { white-space: nowrap; }
+.who-row .tag { margin-left: 6px; }
+#dates { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 8px 16px; }

@@ -77,7 +77,8 @@ export interface Registration {
   bottle_text: string | null;
   bottle_status: BottleStatus | null;
   note: string | null;
-  created_at: string;
+  created_at: string; // UTC, when they first registered (interest, dates or sign-up)
+  dates_at: string | null; // UTC, when they first picked dates
 }
 
 const SCHEMA = [
@@ -113,7 +114,7 @@ const SCHEMA = [
     id INTEGER PRIMARY KEY, tasting_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'interested',
     bring_bottle INTEGER NOT NULL DEFAULT 0, bottle_text TEXT, bottle_status TEXT, note TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), dates_at TEXT,
     UNIQUE(tasting_id, user_id))`,
   `CREATE TABLE IF NOT EXISTS availability (
     registration_id INTEGER NOT NULL, date_id INTEGER NOT NULL,
@@ -152,6 +153,8 @@ async function migrate(db: D1Database) {
   if (!cols.includes('kind')) await db.prepare("ALTER TABLE tasting_dates ADD COLUMN kind TEXT NOT NULL DEFAULT 'host'").run();
   const tcols = (await db.prepare('PRAGMA table_info(tastings)').all<{ name: string }>()).results.map((c) => c.name);
   if (!tcols.includes('image_id')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_id INTEGER').run();
+  const rcols = (await db.prepare('PRAGMA table_info(registrations)').all<{ name: string }>()).results.map((c) => c.name);
+  if (!rcols.includes('dates_at')) await db.prepare('ALTER TABLE registrations ADD COLUMN dates_at TEXT').run();
   if (!tcols.includes('image_path')) await db.prepare('ALTER TABLE tastings ADD COLUMN image_path TEXT').run();
   for (const [col, type] of [['price_to_cents', 'INTEGER'], ['includes', 'TEXT'], ['month_from', 'TEXT'], ['month_to', 'TEXT'], ['reg_closed', 'INTEGER NOT NULL DEFAULT 0'], ['place', 'TEXT']]) {
     if (!tcols.includes(col)) await db.prepare(`ALTER TABLE tastings ADD COLUMN ${col} ${type}`).run();

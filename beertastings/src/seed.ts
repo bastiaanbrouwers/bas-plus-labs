@@ -192,6 +192,7 @@ export async function ensureSeed(db: D1Database) {
     await seedV4(db);
     await seedV5(db);
     await seedV6(db);
+    await seedV7(db);
     done = true;
     return;
   }
@@ -213,6 +214,7 @@ export async function ensureSeed(db: D1Database) {
   await seedV4(db);
   await seedV5(db);
   await seedV6(db);
+  await seedV7(db);
   done = true;
 }
 
@@ -297,4 +299,38 @@ async function seedV6(db: D1Database) {
   }
   await db.batch(stmts);
   await setSetting(db, 'seed_v6', new Date().toISOString());
+}
+
+/**
+ * Bas's date options for 2027, given on 14 December 2026. Weekends (and Easter Monday) at 14:00,
+ * weekday evenings at 19:30. Hopfengrund_ is on 27 February, so that day is left out.
+ */
+const DATES_2027 = [
+  '2027-01-06T19:30', '2027-01-13T19:30', '2027-01-23T14:00', '2027-01-27T19:30', '2027-01-30T14:00', '2027-01-31T14:00',
+  '2027-02-03T19:30', '2027-02-05T19:30', '2027-02-06T14:00', '2027-02-07T14:00', '2027-02-10T19:30', '2027-02-12T19:30',
+  '2027-02-13T14:00', '2027-02-14T14:00', '2027-02-17T19:30', '2027-02-20T14:00', '2027-02-21T14:00', '2027-02-24T19:30',
+  '2027-02-28T14:00', '2027-03-03T19:30', '2027-03-05T19:30', '2027-03-06T14:00', '2027-03-07T14:00', '2027-03-10T19:30',
+  '2027-03-12T19:30', '2027-03-13T14:00', '2027-03-14T14:00', '2027-03-19T19:30', '2027-03-20T14:00', '2027-03-21T14:00',
+  '2027-03-24T19:30', '2027-03-26T19:30', '2027-03-27T14:00', '2027-03-29T14:00', '2027-03-31T19:30', '2027-04-02T19:30',
+  '2027-04-03T14:00', '2027-04-04T14:00', '2027-04-07T19:30', '2027-04-09T19:30', '2027-04-10T14:00', '2027-04-11T14:00',
+  '2027-04-14T19:30', '2027-04-16T19:30', '2027-04-17T14:00', '2027-04-18T14:00', '2027-04-24T14:00', '2027-04-25T14:00',
+  '2027-04-27T19:30', '2027-04-28T19:30', '2027-05-12T19:30', '2027-05-14T19:30', '2027-05-15T14:00', '2027-05-16T14:00',
+  '2027-05-19T19:30', '2027-05-21T19:30', '2027-05-22T14:00', '2027-05-23T14:00', '2027-05-26T19:30', '2027-05-28T19:30',
+  '2027-05-29T14:00', '2027-05-30T14:00',
+];
+
+/** Adds the 2027 dates to the tastings that aren't planned yet, if they have no dates of their own. */
+async function seedV7(db: D1Database) {
+  if (await getSetting(db, 'seed_v7')) return;
+  const stmts: D1PreparedStatement[] = [];
+  for (const slug of ['bofkont', 'paihalas-arctic-wild-ales', 'cellar-highlights']) {
+    const t = await db
+      .prepare("SELECT id FROM tastings WHERE slug = ? AND status IN ('concept','planning') AND NOT EXISTS (SELECT 1 FROM tasting_dates d WHERE d.tasting_id = tastings.id AND d.kind = 'host')")
+      .bind(slug)
+      .first<{ id: number }>();
+    if (!t) continue;
+    for (const at of DATES_2027) stmts.push(db.prepare("INSERT INTO tasting_dates (tasting_id, starts_at, kind) VALUES (?, ?, 'host')").bind(t.id, at));
+  }
+  if (stmts.length) await db.batch(stmts);
+  await setSetting(db, 'seed_v7', new Date().toISOString());
 }

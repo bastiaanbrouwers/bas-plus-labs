@@ -43,6 +43,16 @@ export function fmtChip(local: string): { day: string; time: string } {
   return { day: `${p.weekday} ${p.day} ${p.month}`, time: `${p.hour}:${p.minute}` };
 }
 
+/** A UTC timestamp from SQLite ("2026-12-14 15:42:07") as Amsterdam time, like "14 Dec, 16:42". */
+export function fmtStamp(utc: string | null): string {
+  if (!utc) return '';
+  const d = new Date(utc.replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return '';
+  const p: Record<string, string> = {};
+  for (const x of new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Amsterdam', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d)) p[x.type] = x.value;
+  return `${p.day} ${p.month}, ${p.hour}:${p.minute}`;
+}
+
 /** Current Amsterdam wall-clock time as "YYYY-MM-DDTHH:MM". */
 export function nowLocal(): string {
   const p: Record<string, string> = {};

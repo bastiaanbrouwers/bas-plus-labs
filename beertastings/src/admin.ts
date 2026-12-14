@@ -16,7 +16,7 @@ import {
   type Registration,
   type User,
 } from './db';
-import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, euros } from './util';
+import { BASE, randomToken, str, strs, isEmail, slugify, parseEuros, intOrNull, httpsOrEmpty, isLocalDateTime, fmtDateTime, fmtChip, fmtStamp, euros } from './util';
 import { stateTags, bottleTag, calendar, imageUrl, PLACEHOLDER, avatar, fmtMonths, priceText, isEstimate, INCLUDES, includesOf, icon, placeOf, DEFAULT_PLACE, DEFAULT_SEATS } from './views';
 import { effectiveStatus, hostDates, spotsLeft, regState, defaultTime, isDay, isMonth, todayLocal, addDays, STAGE, WEEKDAY_TIME, WEEKEND_TIME } from './state';
 import { sendMail, emailShell, button, type Mail } from './email';
@@ -456,18 +456,29 @@ export async function tasting(c: Ctx) {
 
   // Availability: Bas's dates as columns, or the days guests picked freely.
   let availability = html``;
+  // Who registered first: position in the list, by the time they first registered.
+  const pos = new Map(regs.map((r, i) => [r.id, i + 1]));
   if (state === 'planning' && host.length && regs.length) {
-    const counts = host.map((d) => regs.filter((r) => has(r.id, d.id)).length);
-    const max = Math.max(0, ...counts);
-    availability = html`<div class="scroll"><table>
-      <thead><tr><th>guest</th>${host.map((d) => {
-        const ch = fmtChip(d.starts_at);
-        return html`<th class="c">${ch.day}<br>${ch.time}</th>`;
-      })}</tr></thead>
-      <tbody>${regs.map((r) => html`<tr><td>${r.name}</td>${host.map((d) => html`<td class="c ${has(r.id, d.id) ? 'yes' : 'muted'}">${has(r.id, d.id) ? '●' : '·'}</td>`)}</tr>`)}</tbody>
-      <tfoot><tr><td>total</td>${counts.map((n) => html`<td class="c ${n === max && n > 0 ? 'yes' : ''}">${n}</td>`)}</tr>
-      <tr><td></td>${host.map((d, i) => html`<td class="c"><a class="btn small ${counts[i] === max && max > 0 ? 'primary' : 'quiet'}" href="${BASE}/admin/t/${t.id}/confirm?date=${d.id}">pick</a></td>`)}</tr></tfoot>
-    </table></div>`;
+    // Bas's dates ranked by how many can make them. With many dates a grid gets too wide, so this is a list.
+    const ranked = host
+      .map((d) => ({ d, who: regs.filter((r) => has(r.id, d.id)) }))
+      .filter((x) => x.who.length)
+      .sort((a, b) => b.who.length - a.who.length || a.d.starts_at.localeCompare(b.d.starts_at));
+    const max = ranked[0]?.who.length ?? 0;
+    const row = ({ d, who }: (typeof ranked)[number]) => {
+      const ch = fmtChip(d.starts_at);
+      return html`<tr><td style="white-space:nowrap"><b>${ch.day}</b> <span class="muted">${ch.time}</span></td>
+        <td class="rank-n"><span class="rank-bar" style="--w:${Math.round((who.length / regs.length) * 100)}%"></span><b>${who.length}</b><span class="muted"> of ${regs.length}</span></td>
+        <td class="small">${who.map((r, i) => html`${i ? ', ' : ''}<span class="nowrap"><span class="muted">#${pos.get(r.id)}</span> ${(r.name || r.email).split(' ')[0]}</span>`)}</td>
+        <td style="text-align:right"><a class="btn small ${who.length === max ? 'primary' : 'quiet'}" href="${BASE}/admin/t/${t.id}/confirm?date=${d.id}">pick</a></td></tr>`;
+    };
+    const top = ranked.slice(0, 8);
+    const rest = ranked.slice(8);
+    availability = ranked.length
+      ? html`<div class="scroll"><table class="rank"><thead><tr><th>date</th><th>can make it</th><th>who, #1 registered first</th><th></th></tr></thead><tbody>${top.map(row)}</tbody></table></div>
+        ${rest.length ? html`<details class="more"><summary>${rest.length} more dates</summary><div class="scroll"><table class="rank"><tbody>${rest.map(row)}</tbody></table></div></details>` : ''}
+        <p class="muted small" style="margin-top:8px">${host.length - ranked.length} of your ${host.length} dates have nobody yet.</p>`
+      : html`<p class="muted">Nobody picked a date yet.</p>`;
   } else if (state === 'planning' && freeDays.length) {
     const tally = [...new Set(freeDays.map((f) => f.day))]
       .filter((d) => d >= todayLocal())
@@ -526,9 +537,10 @@ export async function tasting(c: Ctx) {
 
     <p class="label">.guests</p>
     ${regs.length ? html`<div class="scroll"><table>
-      <thead><tr><th>name</th><th>contact</th><th>allergies</th><th>diet</th><th>likes</th><th>note</th>${onList ? html`<th>on the list</th>` : ''}</tr></thead>
+      <thead><tr><th>#</th><th>name</th><th>registered</th><th>contact</th><th>allergies</th><th>diet</th><th>likes</th><th>note</th>${onList ? html`<th>on the list</th>` : ''}</tr></thead>
       <tbody>${regs.map(
-        (r) => html`<tr${onList && r.status !== 'attending' ? raw(' class="muted"') : ''}><td><span class="who">${avatar(r, 28)}<span>${r.name}</span></span>${r.untappd ? html`<br><a class="small" href="https://untappd.com/user/${encodeURIComponent(r.untappd)}" target="_blank" rel="noopener" style="color:var(--green)">untappd ↗</a>` : ''}</td>
+        (r) => html`<tr${onList && r.status !== 'attending' ? raw(' class="muted"') : ''}><td class="mono small">${pos.get(r.id)}</td><td><span class="who">${avatar(r, 28)}<span>${r.name}</span></span>${r.untappd ? html`<br><a class="small" href="https://untappd.com/user/${encodeURIComponent(r.untappd)}" target="_blank" rel="noopener" style="color:var(--green)">untappd ↗</a>` : ''}</td>
+        <td class="small nowrap">${fmtStamp(r.created_at)}${r.dates_at ? html`<br><span class="muted">dates ${fmtStamp(r.dates_at)}</span>` : ''}</td>
         <td class="small"><a href="mailto:${r.email}">${r.email}</a>${r.phone ? html`<br><a href="tel:${r.phone.replace(/\s/g, '')}">${r.phone}</a>` : html`<br><span class="muted">not logged in yet</span>`}</td>
         <td class="${r.allergies ? '' : 'muted'}">${r.allergies || '·'}</td><td class="${r.dietary ? '' : 'muted'}">${r.dietary || '·'}</td>
         <td class="small">${r.beer_prefs || html`<span class="muted">·</span>`}</td><td class="small">${r.note || html`<span class="muted">·</span>`}</td>
@@ -590,6 +602,8 @@ export async function confirmForm(c: Ctx) {
   }
   const avail = regs.filter(isIn);
   const over = t.capacity && avail.length > t.capacity;
+  // First come, first in: the earliest registrations who can make it get ticked, up to the number of seats.
+  const ticked = new Set((t.capacity ? avail.slice(0, t.capacity) : avail).map((r) => r.id));
   const pay = await payLink(db);
 
   return page(
@@ -599,14 +613,25 @@ export async function confirmForm(c: Ctx) {
     <p class="mono small muted"><a href="${BASE}/admin/t/${t.id}" style="text-decoration:none">← ${t.title}</a></p>
     <h1 class="h2" style="margin-top:24px">${startsAt ? fmtDateTime(startsAt) : 'set the date'}</h1>
     <p class="lede">${regs.length ? `${avail.length} of ${regs.length} can make it.` : 'Nobody registered yet. You can add guests after confirming.'}${t.capacity ? ` Max ${t.capacity}.` : ''}</p>
-    ${over ? html`<div class="notice warn" style="margin-top:24px">More people than seats. Untick the ones you can't fit.</div>` : ''}
+    ${over ? html`<div class="notice warn" style="margin-top:24px">${avail.length} can make it and there are ${t.capacity} seats. The first ${t.capacity} who registered are ticked.</div>` : ''}
     <form class="form" method="post" action="${BASE}/admin/t/${t.id}/confirm" style="margin-top:32px">
       <label class="field"><span>date and time</span><input type="datetime-local" name="date_at" required step="900" value="${startsAt}"><small>Weekdays usually ${WEEKDAY_TIME}, weekends ${WEEKEND_TIME} with food.</small></label>
-      ${regs.length ? html`<fieldset><legend>who's in</legend>
+      ${regs.length ? html`<fieldset data-seats="${t.capacity ?? ''}"><legend>who's in <span class="seat-count muted small"></span></legend>
+      <p class="muted small" style="margin:0 0 8px">In order of registration. The first ${t.capacity ? `${t.capacity} who can make it are` : 'who can make it are'} ticked. Change it if you want to make an exception.</p>
       ${regs.map(
-        (r) => html`<label class="check"><input type="checkbox" name="reg" value="${r.id}" ${isIn(r) ? raw('checked') : ''}> <span>${r.name} ${startsAt && !isIn(r) ? html`<span class="muted small">(didn't pick this date)</span>` : ''} ${r.bring_bottle ? bottleTag(r) : ''}</span></label>`,
+        (r, i) => html`<label class="check who-row"><input type="checkbox" name="reg" value="${r.id}" ${ticked.has(r.id) ? raw('checked') : ''}> <span><span class="mono small muted">#${i + 1}</span> ${r.name} <span class="muted small">${fmtStamp(r.created_at)}</span>
+          ${startsAt && !isIn(r) ? html`<span class="tag">didn't pick this date</span>` : isIn(r) && !ticked.has(r.id) ? html`<span class="tag amber">over the seats</span>` : ''} ${r.bring_bottle ? bottleTag(r) : ''}</span></label>`,
       )}
-      </fieldset>` : ''}
+      </fieldset>
+      <script>
+      (() => {
+        const fs = document.querySelector('fieldset[data-seats]');
+        const cap = Number(fs.dataset.seats) || 0;
+        const out = fs.querySelector('.seat-count');
+        const upd = () => { const n = fs.querySelectorAll('input[name=reg]:checked').length; out.textContent = cap ? '(' + n + ' of ' + cap + ' seats)' : '(' + n + ')'; out.style.color = cap && n > cap ? 'var(--red)' : ''; };
+        fs.addEventListener('change', upd); upd();
+      })();
+      </script>` : ''}
       <label class="field"><span>payment link for this tasting</span><input type="text" inputmode="url" name="tikkie_url" maxlength="300" value="${t.tikkie_url ?? ''}" placeholder="${pay ? `Empty uses ${pay}` : 'Set your default link in admin first'}"><small>${t.price_cents == null ? 'No price set yet. Add one in edit first, or the email says the price follows.' : isEstimate(t) ? `The price is still an estimate, ${priceText(t)}. The email says so and leaves out the payment button. Set one amount in edit first to include it.` : `${euros(t.price_cents)} per person.`}</small></label>
       ${t.bottle_discount_cents ? html`<label class="field"><span>payment link with bottle discount</span><input type="text" inputmode="url" name="tikkie_url_discount" maxlength="300" value="${t.tikkie_url_discount ?? ''}" placeholder="Empty uses the normal link"><small>For guests whose bottle you approved.</small></label>` : ''}
       <label class="field"><span>street address</span><input type="text" name="location" maxlength="200" value="${t.location ?? ''}" placeholder="Optional"><small>Goes in the email under ${placeOf(t)}.</small></label>

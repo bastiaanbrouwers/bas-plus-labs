@@ -20,7 +20,7 @@ import {
 import { BASE, randomToken, sha256, isEmail, str, strs, fmtDateTime, euros } from './util';
 import { effectiveStatus, hostDates, spotsLeft, regState, sortKey, todayLocal, addDays, isDay, WEEKDAY_TIME, WEEKEND_TIME, type RegState } from './state';
 import { confirmationMail, tastingIcs } from './confirm';
-import { stateTags, stageTag, regStateTag, regTag, bottleTag, facts, infoTiles, fmtMonths, chips, calendar, priceText, priceFor, isEstimate, imageUrl, avatar, placeOf } from './views';
+import { stateTags, stageTag, regStateTag, regTag, bottleTag, facts, infoTiles, fmtMonths, dateCalendar, calendar, priceText, priceFor, isEstimate, imageUrl, avatar, placeOf } from './views';
 import { sendMail, emailShell, button } from './email';
 
 const DAY = 86400000;
@@ -197,8 +197,8 @@ function registerForm(t: Tasting, phase: Phase, dates: TastingDate[], r: Registr
   } else if (phase === 'planning' && host.length) {
     dateBlock = html`<fieldset>
       <legend>which of these dates work for you <span class="req">*</span></legend>
-      ${chips(host, avail)}
-      <small class="muted small">Tick every date you can make. More dates means a better chance you're in.</small>
+      ${dateCalendar(host, avail)}
+      <p class="cal-note">Afternoons are weekends, with food. Evenings are weekdays. Tick every date you can make. More dates means a better chance you're in. Places go to whoever registered first.</p>
     </fieldset>`;
   } else if (phase === 'planning') {
     dateBlock = html`<fieldset>
@@ -294,6 +294,8 @@ export async function register(c: Ctx) {
   }
   if (status === 'planning') {
     await db.batch([
+      // The first time someone picks dates is logged, so Bas can see who was first.
+      db.prepare("UPDATE registrations SET dates_at = COALESCE(dates_at, datetime('now')) WHERE id = ?").bind(regId),
       db.prepare('DELETE FROM availability WHERE registration_id = ?').bind(regId),
       db.prepare('DELETE FROM free_days WHERE registration_id = ?').bind(regId),
       ...chosen.map((d) => db.prepare('INSERT INTO availability (registration_id, date_id) VALUES (?, ?)').bind(regId, d)),
