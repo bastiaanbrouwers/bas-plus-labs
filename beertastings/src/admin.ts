@@ -396,7 +396,7 @@ export async function setStatus(c: Ctx) {
         to: r.email,
         subject: `Pick your dates: ${t.title}`,
         html: emailShell(
-          `<p>Hi ${esc((r.name || '').split(' ')[0])},</p><p>You registered interest in <b>${esc(t.title)}</b>. Planning has started. Tick the dates that work for you and I pick the one most people can make.</p>${button(url, 'Pick your dates')}`,
+          `<p>Hi ${esc((r.name || '').split(' ')[0])},</p><p>You registered interest in <b>${esc(t.title)}</b>. It's time to pick a date. Tick the dates that work for you, or check the ones you already ticked, and I pick the one most people can make.</p>${button(url, 'Pick your dates')}`,
         ),
         text: `Planning has started for ${t.title}. Tick the dates that work for you: ${url}`,
         image: photo(c, t),
@@ -458,7 +458,8 @@ export async function tasting(c: Ctx) {
   let availability = html``;
   // Who registered first: position in the list, by the time they first registered.
   const pos = new Map(regs.map((r, i) => [r.id, i + 1]));
-  if (state === 'planning' && host.length && regs.length) {
+  // Also while it's an idea: guests can tick dates early, and Bas sees them here.
+  if ((state === 'planning' || state === 'concept') && host.length && regs.length) {
     // Bas's dates ranked by how many can make them. With many dates a grid gets too wide, so this is a list.
     const ranked = host
       .map((d) => ({ d, who: regs.filter((r) => has(r.id, d.id)) }))
@@ -524,6 +525,7 @@ export async function tasting(c: Ctx) {
     </div>
 
     ${state === 'planning' ? html`<p class="label">.dates</p>${availability}` : ''}
+    ${state === 'concept' && host.length && regs.length ? html`<p class="label">.dates so far</p><p class="muted small" style="margin:-8px 0 16px">Optional while it's an idea. Guests can tick dates when they register interest.</p>${availability}` : ''}
 
     ${bottleReqs.length ? html`<p class="label">.bottles guests want to bring</p>
     <div class="scroll"><table><tbody>${bottleReqs.map(

@@ -147,7 +147,8 @@ export async function tastingPage(c: Ctx) {
     }
   } else {
     label = r ? 'your registration' : 'register interest';
-    panel = c.user ? registerForm(t, 'concept', dates, r, new Set(), new Set()) : loginCta('register your interest');
+    const avail = new Set(r ? await getAvailability(db, r.id) : []);
+    panel = c.user ? registerForm(t, 'concept', dates, r, avail, new Set()) : loginCta('register your interest');
   }
 
   return page(
@@ -191,7 +192,14 @@ function registerForm(t: Tasting, phase: Phase, dates: TastingDate[], r: Registr
   const host = hostDates(dates);
   const named = !!r?.bottle_text;
   let dateBlock;
-  if (phase === 'concept') {
+  if (phase === 'concept' && host.length) {
+    // Optional while it's still an idea: whatever they tick now is kept for when date picking starts.
+    dateBlock = html`<fieldset>
+      <legend>which dates might work for you <span class="muted small">optional</span></legend>
+      ${dateCalendar(host, avail)}
+      <p class="cal-note">No need to pick yet. When it's time to pick a date I email you, and you can change your dates then. Afternoons are weekends, with food. Evenings are weekdays.</p>
+    </fieldset>`;
+  } else if (phase === 'concept') {
     const rough = fmtMonths(t.month_from, t.month_to) || t.date_hint;
     dateBlock = html`<div class="notice" style="margin:0">Dates aren't set yet${rough ? html`. Planned for ${rough}` : ''}. Register your interest and I email you when you can pick dates.</div>`;
   } else if (phase === 'planning' && host.length) {
@@ -241,10 +249,15 @@ export async function register(c: Ctx) {
   // Closed: people already registered can still update, nobody new gets in.
   if (t.reg_closed && (!existing || (status === 'live' && existing.status !== 'attending'))) return redirect(`/t/${t.slug}`, 'closed');
 
-  // Dates: only in planning. Bas's dates if he set any, otherwise free days.
+  // Dates: required while picking a date, optional while it's an idea (only Bas's dates then).
   const host = hostDates(dates);
   let chosen: number[] = [];
   let days: string[] = [];
+  const earlyDates = status === 'concept' && host.length > 0;
+  if (earlyDates) {
+    const ok = new Set(host.map((d) => d.id));
+    chosen = [...new Set(strs(f, 'dates').map(Number))].filter((id) => ok.has(id));
+  }
   if (status === 'planning') {
     if (host.length) {
       const ok = new Set(host.map((d) => d.id));
@@ -291,6 +304,13 @@ export async function register(c: Ctx) {
       .bind(t.id, c.user!.id, newStatus, bring ? 1 : 0, bottleText, bottleStatus, note)
       .first<{ id: number }>();
     regId = res!.id;
+  }
+  if (earlyDates) {
+    await db.batch([
+      ...(chosen.length ? [db.prepare("UPDATE registrations SET dates_at = COALESCE(dates_at, datetime('now')) WHERE id = ?").bind(regId)] : []),
+      db.prepare('DELETE FROM availability WHERE registration_id = ?').bind(regId),
+      ...chosen.map((d) => db.prepare('INSERT INTO availability (registration_id, date_id) VALUES (?, ?)').bind(regId, d)),
+    ]);
   }
   if (status === 'planning') {
     await db.batch([
